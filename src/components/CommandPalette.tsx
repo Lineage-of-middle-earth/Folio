@@ -1,22 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Calendar, Files, FileText, Kanban, LayoutGrid, RefreshCw, Search, HardDrive } from 'lucide-react';
-import { ProjectTabView, ProjectWorkspace, WorkspaceArea } from '../types/workspace';
+import { BookOpen, Calendar, Files, FileText, Kanban, LayoutGrid, RefreshCw, Search, HardDrive } from 'lucide-react';
+import {
+  ObsidianQuickSearchNote,
+  ProjectTabView,
+  ProjectWorkspace,
+  WorkspaceArea,
+} from '../types/workspace';
 
 interface CommandPaletteProps {
   isOpen: boolean;
   projects: ProjectWorkspace[];
+  obsidianNotes?: ObsidianQuickSearchNote[];
+  obsidianVaultName?: string | null;
   onClose: () => void;
   onSelectArea: (area: WorkspaceArea) => void;
   onSelectProject: (projectId: string, tab: ProjectTabView) => void;
+  onSelectObsidianNote?: (path: string) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
   projects,
+  obsidianNotes = [],
+  obsidianVaultName = null,
   onClose,
   onSelectArea,
   onSelectProject,
+  onSelectObsidianNote,
 }) => {
   const [query, setQuery] = useState('');
 
@@ -61,7 +72,33 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <HardDrive className="h-4 w-4 text-neutral-500" />,
         action: () => onSelectArea('drive-browser'),
       },
+      {
+        id: 'nav-obsidian',
+        label: 'Obsidian Vault',
+        subtitle: obsidianVaultName
+          ? `${obsidianVaultName} · Local Markdown`
+          : 'Connect local .md folder',
+        icon: <BookOpen className="h-4 w-4 text-violet-600 dark:text-violet-400" />,
+        action: () => onSelectArea('obsidian'),
+      },
     ];
+
+    for (const note of obsidianNotes) {
+      const tagSuffix = note.tags.length > 0 ? ` · ${note.tags.slice(0, 3).map((t) => `#${t}`).join(' ')}` : '';
+      entries.push({
+        id: `obsidian-note-${note.path}`,
+        label: note.title,
+        subtitle: `Obsidian · ${note.folder || 'Vault root'}${tagSuffix}`,
+        icon: <BookOpen className="h-3.5 w-3.5 text-violet-500" />,
+        action: () => {
+          if (onSelectObsidianNote) {
+            onSelectObsidianNote(note.path);
+          } else {
+            onSelectArea('obsidian');
+          }
+        },
+      });
+    }
 
     for (const project of projects) {
       entries.push({
@@ -113,7 +150,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           e.subtitle.toLowerCase().includes(q)
       )
       .slice(0, 16);
-  }, [query, projects, onSelectArea, onSelectProject]);
+  }, [
+    query,
+    projects,
+    obsidianNotes,
+    obsidianVaultName,
+    onSelectArea,
+    onSelectProject,
+    onSelectObsidianNote,
+  ]);
 
   return (
     <AnimatePresence>
@@ -150,7 +195,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onClose();
               }
             }}
-            placeholder="Jump to project, task, or Google Workspace view..."
+            placeholder="Jump to project, task, Obsidian note, or view..."
             className="w-full bg-transparent text-sm text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
           />
           <kbd className="rounded border border-neutral-200 px-1.5 py-0.5 font-mono text-[10px] text-neutral-400 dark:border-neutral-700">

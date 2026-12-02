@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  BookOpen,
   Calendar,
   ChevronRight,
   EyeOff,
@@ -79,6 +80,9 @@ interface NotionSidebarProps {
   onImportFromDrive: () => void;
   onConnectGoogle?: () => void;
   onLogout: () => void;
+  obsidianConnected?: boolean;
+  obsidianNoteCount?: number;
+  obsidianDirtyCount?: number;
 }
 
 export const NotionSidebar: React.FC<NotionSidebarProps> = ({
@@ -116,6 +120,9 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
   onImportFromDrive,
   onConnectGoogle,
   onLogout,
+  obsidianConnected = false,
+  obsidianNoteCount = 0,
+  obsidianDirtyCount = 0,
 }) => {
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -592,6 +599,36 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
             <span className="relative z-10 truncate">
               {isGuestMode ? 'Local Files' : 'Drive'}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectArea('obsidian')}
+            className={`relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
+              activeArea === 'obsidian'
+                ? 'font-medium text-neutral-900 dark:text-neutral-100'
+                : 'text-neutral-600 hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100'
+            }`}
+          >
+            {activeArea === 'obsidian' && (
+              <motion.span
+                layoutId="sidebar-active-nav"
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute inset-0 rounded-md bg-neutral-200/80 dark:bg-neutral-800"
+              />
+            )}
+            <span className="relative z-10 flex items-center gap-2.5 truncate">
+              <BookOpen className="h-4 w-4 shrink-0" />
+              <span className="truncate">Obsidian</span>
+            </span>
+            {obsidianDirtyCount > 0 ? (
+              <span className="relative z-10 font-mono text-[11px] tabular-nums text-amber-600 dark:text-amber-400">
+                {obsidianDirtyCount}
+              </span>
+            ) : obsidianConnected && obsidianNoteCount > 0 ? (
+              <span className="relative z-10 font-mono text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500">
+                {obsidianNoteCount}
+              </span>
+            ) : null}
           </button>
         </nav>
 

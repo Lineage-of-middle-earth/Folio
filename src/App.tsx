@@ -85,12 +85,14 @@ import { FolderGalleryView } from './components/FolderGalleryView';
 import { StandalonePageView } from './components/StandalonePageView';
 import { SyncHubView } from './components/SyncHubView';
 import { DriveBrowserView } from './components/DriveBrowserView';
+import { ObsidianVaultView } from './components/ObsidianVaultView';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmModal } from './components/ConfirmModal';
 import { DailyPlannerView } from './components/DailyPlannerView';
 import { HomeTasksSection } from './components/HomeTasksSection';
 import { LinkWorkspaceModal } from './components/LinkWorkspaceModal';
 import { NewProjectModal } from './components/NewProjectModal';
+import { useObsidianVault } from './hooks/useObsidianVault';
 
 const GUEST_USER_PROFILE: SidebarUserProfile = {
   uid: GUEST_USER_ID,
@@ -142,6 +144,7 @@ interface UrlNavState {
   tab: ProjectTabView;
   peekId: string | null;
   docId: string | null;
+  obsidianNotePath: string | null;
 }
 
 function parseNavFromUrl(): UrlNavState {
@@ -162,6 +165,7 @@ function parseNavFromUrl(): UrlNavState {
       'sync-hub': 'sync-hub',
       drive: 'drive-browser',
       'drive-browser': 'drive-browser',
+      obsidian: 'obsidian',
     };
     const area: WorkspaceArea = (rawView && areaMap[rawView]) || 'overview';
     const rawTab = params.get('tab');
@@ -179,6 +183,7 @@ function parseNavFromUrl(): UrlNavState {
       tab,
       peekId: params.get('peek'),
       docId: area === 'project' && tab === 'docs' ? params.get('doc') : null,
+      obsidianNotePath: area === 'obsidian' ? params.get('note') : null,
     };
   } catch {
     return {
@@ -189,6 +194,7 @@ function parseNavFromUrl(): UrlNavState {
       tab: 'page',
       peekId: null,
       docId: null,
+      obsidianNotePath: null,
     };
   }
 }
@@ -203,6 +209,7 @@ function buildUrlFromNav(nav: UrlNavState): string {
     'daily-planner': 'daily',
     'sync-hub': 'sync',
     'drive-browser': 'drive',
+    obsidian: 'obsidian',
   };
   params.set('view', areaSlug[nav.area]);
   if (nav.area === 'project' && nav.projectId) {
@@ -215,6 +222,8 @@ function buildUrlFromNav(nav: UrlNavState): string {
     params.set('id', nav.groupId);
   } else if (nav.area === 'standalone-page' && nav.pageId) {
     params.set('id', nav.pageId);
+  } else if (nav.area === 'obsidian' && nav.obsidianNotePath) {
+    params.set('note', nav.obsidianNotePath);
   }
   if (nav.peekId) {
     params.set('peek', nav.peekId);
@@ -351,73 +360,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKey);
   }, []);
 
-  // Sync URL with every view, project, tab, folder, page, and side-peek transition
-  useEffect(() => {
-    if (isAuthChecking || needsAuth || !user) return;
-    if (isApplyingPopStateRef.current) {
-      isApplyingPopStateRef.current = false;
-      return;
-    }
-    const nextUrl = buildUrlFromNav({
-      area: activeArea,
-      projectId: activeProjectId,
-      groupId: activeGroupId,
-      pageId: activeStandalonePageId,
-      tab: activeTab,
-      peekId: sidePeekPageId,
-      docId: selectedExtraDocId,
-    });
-    const currentUrl = `${window.location.pathname}${window.location.search}`;
-    if (!hasMountedUrlSyncRef.current) {
-      hasMountedUrlSyncRef.current = true;
-      if (nextUrl !== currentUrl) {
-        window.history.replaceState(null, '', nextUrl);
-      }
-      return;
-    }
-    if (nextUrl !== currentUrl) {
-      window.history.pushState(null, '', nextUrl);
-    }
-  }, [
-    isAuthChecking,
-    needsAuth,
-    user,
-    activeArea,
-    activeProjectId,
-    activeGroupId,
-    activeStandalonePageId,
-    activeTab,
-    sidePeekPageId,
-    selectedExtraDocId,
-  ]);
-
-  // Handle browser Back / Forward buttons cleanly within the app
-  useEffect(() => {
-    const handlePopState = () => {
-      const nav = parseNavFromUrl();
-      isApplyingPopStateRef.current = true;
-      setActiveArea(nav.area);
-      if (nav.projectId) {
-        setActiveProjectId(nav.projectId);
-      }
-      if (nav.groupId) {
-        setActiveGroupId(nav.groupId);
-      }
-      if (nav.pageId) {
-        setActiveStandalonePageId(nav.pageId);
-      }
-      setActiveTab(nav.tab);
-      setSidePeekPageId(nav.peekId);
-      setSelectedExtraDocId(nav.docId);
-      // Fallback reset in case only a child sub-param (e.g. ?sub=starred) changed and App state stayed identical
-      window.setTimeout(() => {
-        isApplyingPopStateRef.current = false;
-      }, 0);
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
-
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
@@ -444,6 +386,87 @@ export default function App() {
     },
     []
   );
+
+  const obsidianVault = useObsidianVault({
+    initialNotePath: initialNav.obsidianNotePath,
+    onNotify: showToast,
+    onLogActivity: useCallback(
+      (title: string, action: string) => logActivity(title, 'Obsidian', action),
+      [logActivity]
+    ),
+  });
+
+  // Sync URL with every view, project, tab, folder, page, Obsidian note, and side-peek transition
+  useEffect(() => {
+    if (isAuthChecking || needsAuth || !user) return;
+    if (isApplyingPopStateRef.current) {
+      isApplyingPopStateRef.current = false;
+      return;
+    }
+    const nextUrl = buildUrlFromNav({
+      area: activeArea,
+      projectId: activeProjectId,
+      groupId: activeGroupId,
+      pageId: activeStandalonePageId,
+      tab: activeTab,
+      peekId: sidePeekPageId,
+      docId: selectedExtraDocId,
+      obsidianNotePath: obsidianVault.activeNotePath,
+    });
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (!hasMountedUrlSyncRef.current) {
+      hasMountedUrlSyncRef.current = true;
+      if (nextUrl !== currentUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+      return;
+    }
+    if (nextUrl !== currentUrl) {
+      window.history.pushState(null, '', nextUrl);
+    }
+  }, [
+    isAuthChecking,
+    needsAuth,
+    user,
+    activeArea,
+    activeProjectId,
+    activeGroupId,
+    activeStandalonePageId,
+    activeTab,
+    sidePeekPageId,
+    selectedExtraDocId,
+    obsidianVault.activeNotePath,
+  ]);
+
+  // Handle browser Back / Forward buttons cleanly within the app
+  useEffect(() => {
+    const handlePopState = () => {
+      const nav = parseNavFromUrl();
+      isApplyingPopStateRef.current = true;
+      setActiveArea(nav.area);
+      if (nav.projectId) {
+        setActiveProjectId(nav.projectId);
+      }
+      if (nav.groupId) {
+        setActiveGroupId(nav.groupId);
+      }
+      if (nav.pageId) {
+        setActiveStandalonePageId(nav.pageId);
+      }
+      if (nav.area === 'obsidian' && nav.obsidianNotePath) {
+        void obsidianVault.selectNote(nav.obsidianNotePath);
+      }
+      setActiveTab(nav.tab);
+      setSidePeekPageId(nav.peekId);
+      setSelectedExtraDocId(nav.docId);
+      // Fallback reset in case only a child sub-param (e.g. ?sub=starred) changed and App state stayed identical
+      window.setTimeout(() => {
+        isApplyingPopStateRef.current = false;
+      }, 0);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [obsidianVault.selectNote]);
 
   const handleApiError = useCallback((err: unknown) => {
     if (err instanceof AuthExpiredError) {
@@ -3433,6 +3456,12 @@ export default function App() {
         }
         onConnectGoogle={handleLogin}
         onLogout={handleLogout}
+        obsidianConnected={
+          obsidianVault.mode === 'live-fs' ||
+          obsidianVault.mode === 'fallback-import'
+        }
+        obsidianNoteCount={obsidianVault.notePaths.length}
+        obsidianDirtyCount={obsidianVault.dirtyNotesCount}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -3499,6 +3528,39 @@ export default function App() {
               <span className="truncate text-neutral-700 dark:text-neutral-300">
                 {isGuestMode ? 'Local Files' : 'Drive'}
               </span>
+            )}
+            {activeArea === 'obsidian' && (
+              <>
+                <span className="truncate font-medium text-neutral-900 dark:text-neutral-100">
+                  Obsidian
+                </span>
+                {obsidianVault.vaultName && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="text-neutral-300 dark:text-neutral-700"
+                    >
+                      /
+                    </span>
+                    <span className="truncate text-neutral-600 dark:text-neutral-400">
+                      {obsidianVault.vaultName}
+                    </span>
+                  </>
+                )}
+                {obsidianVault.activeNote && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="text-neutral-300 dark:text-neutral-700"
+                    >
+                      /
+                    </span>
+                    <span className="truncate text-neutral-500 dark:text-neutral-400">
+                      {obsidianVault.activeNote.title}
+                    </span>
+                  </>
+                )}
+              </>
             )}
             {activeArea === 'project' && activeProject && (
               <>
@@ -3641,7 +3703,13 @@ export default function App() {
         </AnimatePresence>
 
         {/* Main Scrollable Viewport */}
-        <main className="flex-1 overflow-y-auto">
+        <main
+          className={
+            activeArea === 'obsidian'
+              ? 'flex-1 overflow-hidden'
+              : 'flex-1 overflow-y-auto'
+          }
+        >
           <AnimatePresence mode="wait" initial={false}>
           {isLoadingWorkspace ? (
             <motion.div
@@ -4516,6 +4584,20 @@ export default function App() {
                 onReconnectDrive={handleReconnectGoogleDrive}
               />
             </motion.div>
+          ) : activeArea === 'obsidian' ? (
+            <motion.div
+              key="obsidian"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full"
+            >
+              <ObsidianVaultView
+                vault={obsidianVault}
+                fullWidth={fullWidthCanvas}
+              />
+            </motion.div>
           ) : activeProject ? (
             <motion.div
               key={viewKey}
@@ -4680,12 +4762,18 @@ export default function App() {
       <CommandPalette
         isOpen={commandOpen}
         projects={projects}
+        obsidianNotes={obsidianVault.quickSearchNotes}
+        obsidianVaultName={obsidianVault.vaultName}
         onClose={() => setCommandOpen(false)}
         onSelectArea={(area) => setActiveArea(area)}
         onSelectProject={(projectId, tab) => {
           setActiveProjectId(projectId);
           setActiveArea('project');
           setActiveTab(tab);
+        }}
+        onSelectObsidianNote={(path) => {
+          setActiveArea('obsidian');
+          void obsidianVault.selectNote(path);
         }}
       />
 

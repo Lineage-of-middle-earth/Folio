@@ -72,7 +72,8 @@ export type WorkspaceArea =
   | 'folder-group'
   | 'standalone-page'
   | 'sync-hub'
-  | 'drive-browser';
+  | 'drive-browser'
+  | 'obsidian';
 
 export interface ProjectFolderGroup {
   id: string;
@@ -170,6 +171,59 @@ export interface SyncActivityEntry {
   id: string;
   timestamp: string;
   projectTitle: string;
-  target: 'Drive' | 'Sheets' | 'Docs' | 'Workspace';
+  target: 'Drive' | 'Sheets' | 'Docs' | 'Workspace' | 'Obsidian';
   action: string;
+}
+
+// ============================================================================
+// LOCAL OBSIDIAN VAULT TYPES
+// ============================================================================
+
+export type ObsidianConnectionMode =
+  | 'disconnected'
+  | 'needs-permission'
+  | 'live-fs'
+  | 'fallback-import';
+
+export interface ObsidianVaultNode {
+  path: string; // Vault-relative POSIX path, e.g. "Notes/Ideas.md" or "Notes"
+  name: string;
+  kind: 'folder' | 'file';
+  children?: ObsidianVaultNode[];
+  lastModified?: number;
+  size?: number;
+}
+
+export interface ObsidianWikilink {
+  raw: string;
+  target: string; // Note path or basename without heading/alias
+  heading?: string;
+  alias?: string;
+}
+
+export interface ObsidianNoteRecord {
+  path: string;
+  title: string; // Filename without .md
+  rawMarkdown: string;
+  frontmatter: string; // Raw YAML frontmatter block (including --- delimiters) or ''
+  blocks: DocBlock[];
+  tags: string[];
+  outgoingLinks: ObsidianWikilink[];
+  dirty: boolean;
+  isSaving: boolean;
+  lastSavedAt: string | null;
+  lastModified: number;
+}
+
+export interface ObsidianBacklinkEntry {
+  sourcePath: string;
+  sourceTitle: string;
+  snippet: string;
+}
+
+export interface ObsidianQuickSearchNote {
+  path: string;
+  title: string;
+  folder: string;
+  tags: string[];
 }
