@@ -1,0 +1,43 @@
+@media (prefers-reduced-motion: no-preference) {
+  .folio-vault-action,
+  .folio-vault-folder {
+    transition: background-color 150ms ease-out, color 150ms ease-out, opacity 150ms ease-out;
+  }
+
+  .folio-vault-action {
+    transition-property: background-color, color, opacity, scale;
+  }
+
+  .folio-vault-action:active {
+    scale: .985;
+  }
+
+  .folio-vault-file-view {
+    animation: folio-vault-list-in 160ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+
+  @media (width < 48rem) {
+    .folio-vault-files[data-mobile-active='true'] {
+      animation: folio-vault-files-in 200ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+
+    .folio-vault-editor[data-mobile-active='true'] {
+      animation: folio-vault-editor-in 200ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+  }
+}
+
+@keyframes folio-vault-list-in {
+  from { opacity: .55; translate: 0 3px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes folio-vault-files-in {
+  from { opacity: .65; translate: -6px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes folio-vault-editor-in {
+  from { opacity: .65; translate: 6px 0; }
+  to { opacity: 1; translate: 0 0; }
+}

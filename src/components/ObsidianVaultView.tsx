@@ -1,8 +1,10 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import {
   AlertCircle,
   ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   BookOpen,
   Check,
@@ -38,6 +40,7 @@ import {
 } from '../lib/obsidianMarkdown';
 import { getTaskTagColorTheme, loadCustomTagColors } from '../lib/tagColors';
 import { BlockEditor } from './BlockEditor';
+import './ObsidianVaultView.css';
 
 interface ObsidianVaultViewProps {
   vault: ObsidianVaultController;
@@ -57,13 +60,35 @@ function formatShortTimestamp(ms: number): string {
   }
 }
 
+const vaultEase = [0.22, 1, 0.36, 1] as const;
+
+function VaultFolderContents({ children }: { children: React.ReactNode }) {
+  const isPresent = useIsPresent();
+  const reduceMotion = useReducedMotion();
+
+  return (
+    <motion.div
+      inert={!isPresent}
+      aria-hidden={!isPresent || undefined}
+      initial={{ height: 0, opacity: 0 }}
+      animate={{ height: 'auto', opacity: 1 }}
+      exit={{ height: 0, opacity: 0 }}
+      transition={{ duration: reduceMotion ? 0 : 0.2, ease: vaultEase }}
+      className="overflow-hidden"
+    >
+      <div className="space-y-0.5 px-0.5 py-0.5">{children}</div>
+    </motion.div>
+  );
+}
+
 export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   vault,
   fullWidth = false,
 }) => {
   const [editorMode, setEditorMode] = useState<'blocks' | 'markdown'>('blocks');
   const [searchQuery, setSearchQuery] = useState('');
-  const [tagFilter, setTagFilter] = useState<string>('All');
+  const [tagFilter, setTagFilter] = useState('');
+  const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [showVaultMenu, setShowVaultMenu] = useState(false);
   const [showFrontmatter, setShowFrontmatter] = useState(false);
@@ -80,6 +105,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
 
   const fallbackInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const switcherId = useId();
   const customTagColors = useMemo(() => loadCustomTagColors(), []);
 
@@ -132,51 +158,36 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [vault]);
 
-  // Filter vault tree recursively by search query and #tag filter
-  const filteredTree = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const activeTagLower = tagFilter === 'All' ? null : tagFilter.toLowerCase();
+  const query = useDeferredValue(searchQuery.trim().toLowerCase());
+  const hasFilters = Boolean(searchQuery.trim() || tagFilter);
+  const searchResults = useMemo(() => {
+    if (!query && !tagFilter) return [];
+    const matches = vault.notePaths.flatMap((path) => {
+      const note = vault.notesByPath[path];
+      if (tagFilter && !note?.tags.some((tag) => tag.toLowerCase() === tagFilter.toLowerCase())) return [];
+      const lowerPath = path.toLowerCase();
+      const name = getNoteBaseName(path.split('/').at(-1) ?? path);
+      const lowerName = name.toLowerCase();
+      if (!query || lowerName === query) return [{ path, name, rank: 0 }];
+      if (lowerName.startsWith(query)) return [{ path, name, rank: 1 }];
+      if (lowerName.includes(query)) return [{ path, name, rank: 2 }];
+      if (lowerPath.includes(query)) return [{ path, name, rank: 3 }];
+      if (note?.rawMarkdown.toLowerCase().includes(query)) return [{ path, name, rank: 4 }];
+      return [];
+    });
+    return matches.sort((a, b) => a.rank - b.rank || a.path.localeCompare(b.path));
+  }, [query, tagFilter, vault.notePaths, vault.notesByPath]);
 
-    if (!q && !activeTagLower) return vault.tree;
+  const openNote = (path: string) => {
+    setMobileFilesOpen(false);
+    void vault.selectNote(path);
+  };
 
-    const filterNodes = (nodes: ObsidianVaultNode[]): ObsidianVaultNode[] => {
-      const result: ObsidianVaultNode[] = [];
-      for (const node of nodes) {
-        if (node.kind === 'folder') {
-          const filteredChildren = filterNodes(node.children || []);
-          const folderMatchesQuery =
-            !activeTagLower && Boolean(q) && node.name.toLowerCase().includes(q);
-          if (filteredChildren.length > 0 || folderMatchesQuery) {
-            result.push({
-              ...node,
-              children: filteredChildren,
-            });
-          }
-        } else {
-          const noteRecord = vault.notesByPath[node.path];
-          const matchesTag =
-            !activeTagLower ||
-            Boolean(
-              noteRecord?.tags.some((t) => t.toLowerCase() === activeTagLower)
-            );
-          if (!matchesTag) continue;
-
-          if (!q) {
-            result.push(node);
-            continue;
-          }
-          const inName = node.path.toLowerCase().includes(q);
-          const inBody = noteRecord?.rawMarkdown.toLowerCase().includes(q) ?? false;
-          if (inName || inBody) {
-            result.push(node);
-          }
-        }
-      }
-      return result;
-    };
-
-    return filterNodes(vault.tree);
-  }, [vault.tree, vault.notesByPath, searchQuery, tagFilter]);
+  const clearFilters = () => {
+    setSearchQuery('');
+    setTagFilter('');
+    searchInputRef.current?.focus();
+  };
 
   const handleFallbackFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -203,7 +214,9 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     const clean = creatingName.trim();
     if (!clean || !creatingKind) return;
     if (creatingKind === 'note') {
-      await vault.createNote(creatingTargetFolder, clean);
+      const path = await vault.createNote(creatingTargetFolder, clean);
+      if (!path) return;
+      setMobileFilesOpen(false);
     } else {
       await vault.createFolder(creatingTargetFolder, clean);
     }
@@ -238,108 +251,77 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     return parent ? parent.split('/') : [];
   }, [vault.activeNotePath]);
 
-  const renderTreeNode = (node: ObsidianVaultNode, depth = 0) => {
-    const paddingLeft = 10 + depth * 14;
-
-    if (node.kind === 'folder') {
-      const isForceExpanded = Boolean(searchQuery.trim() || tagFilter !== 'All');
-      const isExpanded = isForceExpanded || Boolean(expandedFolders[node.path]);
-      const childCount = node.children?.length || 0;
-
-      return (
-        <div key={node.path}>
-          <div
-            style={{ paddingLeft }}
-            className="group flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 text-[13px] text-neutral-700 transition-colors hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60"
-          >
-            <button
-              type="button"
-              onClick={() =>
-                setExpandedFolders((prev) => ({
-                  ...prev,
-                  [node.path]: !prev[node.path],
-                }))
-              }
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-            >
-              <motion.span
-                animate={{ rotate: isExpanded ? 90 : 0 }}
-                transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                className="shrink-0 text-neutral-400"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </motion.span>
-              {isExpanded ? (
-                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
-              ) : (
-                <Folder className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
-              )}
-              <span className="truncate font-medium">{node.name}</span>
-            </button>
-
-            <div className="flex shrink-0 items-center gap-0.5">
-              <span className="font-mono text-[10px] tabular-nums text-neutral-400 group-hover:hidden">
-                {childCount}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  startCreate('note', node.path);
-                }}
-                className="hidden rounded p-0.5 text-neutral-400 hover:bg-neutral-300/60 hover:text-neutral-800 group-hover:flex dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
-                title={`New note inside ${node.name}`}
-                aria-label={`New note inside ${node.name}`}
-              >
-                <Plus className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-
-          {isExpanded && node.children && node.children.length > 0 && (
-            <div className="space-y-0.5">
-              {node.children.map((child) => renderTreeNode(child, depth + 1))}
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    const isSelected = vault.activeNotePath === node.path;
-    const noteRec = vault.notesByPath[node.path];
-    const displayName = getNoteBaseName(node.name);
+  const renderNoteRow = (path: string, name: string, depth?: number) => {
+    const selected = vault.activeNotePath === path;
+    const folder = depth === undefined ? getParentFolderPath(path) || 'Vault root' : null;
 
     return (
       <button
-        key={node.path}
+        key={path}
         type="button"
-        onClick={() => void vault.selectNote(node.path)}
-        style={{ paddingLeft: paddingLeft + 16 }}
-        className={`group flex w-full items-center justify-between gap-2 rounded-md py-1 pr-2 text-left text-[13px] transition-colors ${
-          isSelected
-            ? 'bg-neutral-200/80 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100'
-            : 'text-neutral-600 hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100'
-        }`}
+        aria-current={selected ? 'page' : undefined}
+        onClick={() => openNote(path)}
+        title={path}
+        style={{ paddingInlineStart: depth === undefined ? 8 : 26 + Math.min(depth, 6) * 12 }}
+        className="folio-vault-action flex min-h-8 w-full items-center gap-2 rounded-lg py-1.5 pr-2 text-left text-sm text-neutral-700 hover:bg-neutral-200/60 aria-[current=page]:bg-[var(--folio-tint)] aria-[current=page]:text-[var(--folio-ink)] dark:text-neutral-300 dark:hover:bg-neutral-800"
       >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <FileText
-            className={`h-3.5 w-3.5 shrink-0 ${
-              isSelected
-                ? 'text-blue-600 dark:text-blue-400'
-                : 'text-neutral-400 dark:text-neutral-500'
-            }`}
-          />
-          <span className="truncate">{displayName}</span>
+        <FileText aria-hidden="true" className="size-3.5 shrink-0 opacity-65" />
+        <span className="min-w-0 flex-1">
+          <span className={`block truncate ${selected ? 'font-semibold' : ''}`}>{name}</span>
+          {folder && <span className="block truncate text-[11px] text-neutral-500 dark:text-neutral-400">{folder}</span>}
         </span>
-        {noteRec?.dirty && (
-          <span
-            className="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
-            title="Unsaved changes"
-          >
-            Edited
+        {vault.notesByPath[path]?.dirty && (
+          <span title="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-amber-600 dark:bg-amber-400">
+            <span className="sr-only">Unsaved changes</span>
           </span>
         )}
       </button>
+    );
+  };
+
+  const renderTreeNode = (node: ObsidianVaultNode, depth = 0) => {
+    if (node.kind === 'file') return renderNoteRow(node.path, getNoteBaseName(node.name), depth);
+
+    const isExpanded = Boolean(expandedFolders[node.path]);
+    return (
+      <div key={node.path}>
+        <div
+          style={{ paddingInlineStart: Math.min(depth, 6) * 12 }}
+          className="folio-vault-folder group flex items-center gap-0.5 rounded-lg pr-1 hover:bg-neutral-200/60 dark:hover:bg-neutral-800"
+        >
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            onClick={() => setExpandedFolders((prev) => ({ ...prev, [node.path]: !isExpanded }))}
+            title={node.path}
+            className="folio-vault-action flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm font-medium text-neutral-800 dark:text-neutral-200"
+          >
+            <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-neutral-500 transition-transform motion-reduce:transition-none ${isExpanded ? 'rotate-90' : ''}`} />
+            {isExpanded
+              ? <FolderOpen aria-hidden="true" className="size-4 shrink-0 text-[var(--folio-muted)]" />
+              : <Folder aria-hidden="true" className="size-4 shrink-0 text-[var(--folio-muted)]" />}
+            <span className="truncate">{node.name}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => startCreate('note', node.path)}
+            className="folio-vault-action grid size-7 shrink-0 place-items-center rounded-md text-neutral-600 hover:bg-neutral-300/60 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 dark:text-neutral-300 dark:hover:bg-neutral-700"
+            title={`New note inside ${node.name}`}
+            aria-label={`New note inside ${node.name}`}
+          >
+            <Plus aria-hidden="true" className="size-3.5" />
+          </button>
+        </div>
+        <AnimatePresence initial={false}>
+          {isExpanded && (
+            <VaultFolderContents key={node.path}>
+              {node.children?.length
+                ? node.children.map((child) => renderTreeNode(child, depth + 1))
+                : <p style={{ paddingInlineStart: 35 + Math.min(depth, 6) * 12 }} className="py-1 text-xs text-neutral-500 dark:text-neutral-400">Empty folder</p>}
+            </VaultFolderContents>
+          )}
+        </AnimatePresence>
+      </div>
     );
   };
 
@@ -525,27 +507,34 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   // ============================================================================
   const isLive = vault.mode === 'live-fs';
 
-  return (
-    <div className="flex h-full min-h-[calc(100vh-3rem)] flex-col md:flex-row">
-      {hiddenFallbackInput}
+  const showMobileFiles = mobileFilesOpen || !vault.activeNotePath;
 
-      {/* LEFT VAULT EXPLORER PANE */}
-      <aside className="flex w-full shrink-0 flex-col border-b border-neutral-200 bg-[#F8F8F7] dark:border-neutral-800 dark:bg-[#20201E] md:w-64 md:border-b-0 md:border-r lg:w-72">
-        {/* Vault Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-neutral-200/80 px-3 py-2.5 dark:border-neutral-800">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
-              <span className="truncate font-display text-xs font-semibold text-neutral-900 dark:text-neutral-100">
-                {vault.vaultName || 'Obsidian Vault'}
-              </span>
-            </div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
-              <span className="font-mono tabular-nums">
-                {vault.notePaths.length} note{vault.notePaths.length === 1 ? '' : 's'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{isLive ? 'Live disk' : 'Imported'}</span>
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {hiddenFallbackInput}
+      {vault.error && (
+        <div role="alert" className="flex items-start justify-between gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+          <span>{vault.error}</span>
+          <button type="button" onClick={vault.clearError} className="shrink-0 font-medium underline">Dismiss</button>
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <aside aria-label="Vault files" data-mobile-active={showMobileFiles} className={`folio-vault-files ${showMobileFiles ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col border-[var(--folio-line)] bg-[var(--folio-paper)] md:flex md:w-64 md:flex-none md:border-r xl:w-72`}>
+        {activeNote && (
+          <button type="button" onClick={() => setMobileFilesOpen(false)} className="folio-vault-action flex items-center gap-2 border-b border-[var(--folio-line)] px-4 py-3 text-left text-sm font-medium text-[var(--folio-ink)] md:hidden">
+            <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+            <span className="truncate">Back to {activeNote.title}</span>
+          </button>
+        )}
+        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[var(--folio-tint)] text-[var(--folio-ink)]">
+              <BookOpen aria-hidden="true" className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 title={vault.vaultName ?? undefined} className="truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">{vault.vaultName || 'Obsidian vault'}</h2>
+              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">{isLive ? 'Connected to disk' : 'Imported copy'}</p>
             </div>
           </div>
 
@@ -666,63 +655,40 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
           </div>
         </div>
 
-        {/* Search & Tag Filter */}
-        <div className="space-y-2 border-b border-neutral-200/80 px-2.5 py-2.5 dark:border-neutral-800">
+        <div className="space-y-2 border-b border-[var(--folio-line)] px-3 pb-3">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
+            <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-neutral-500" />
             <input
-              type="text"
+              ref={searchInputRef}
+              type="search"
+              aria-label="Search vault notes"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter notes..."
-              className="w-full rounded-lg border border-neutral-200/90 bg-white py-1.5 pl-8 pr-7 text-xs text-neutral-800 outline-none transition-colors focus:border-neutral-400 dark:border-neutral-800 dark:bg-[#191918] dark:text-neutral-200 dark:focus:border-neutral-600"
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery('');
+                }
+                if (e.key === 'Enter' && query === searchQuery.trim().toLowerCase() && searchResults[0]) {
+                  e.preventDefault();
+                  openNote(searchResults[0].path);
+                }
+              }}
+              placeholder="Find a note…"
+              className="w-full rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] py-2 pl-8 pr-2 text-sm text-neutral-900 placeholder:text-neutral-500 dark:text-neutral-100 dark:placeholder:text-neutral-400"
             />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-                aria-label="Clear search"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
           </div>
-
           {vault.allTags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setTagFilter('All')}
-                className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  tagFilter === 'All'
-                    ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
-                    : 'bg-neutral-200/70 text-neutral-600 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300'
-                }`}
-              >
-                All tags
-              </button>
-              {vault.allTags.slice(0, 12).map((tag) => {
-                const theme = getTaskTagColorTheme(tag, customTagColors);
-                const isActive = tagFilter.toLowerCase() === tag.toLowerCase();
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() =>
-                      setTagFilter((curr) =>
-                        curr.toLowerCase() === tag.toLowerCase() ? 'All' : tag
-                      )
-                    }
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      isActive ? theme.filterActiveClass : theme.filterInactiveClass
-                    }`}
-                  >
-                    #{tag}
-                  </button>
-                );
-              })}
-            </div>
+            <select
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              aria-label="Filter vault notes by tag"
+              className="w-full rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] px-2.5 py-1.5 text-xs text-neutral-700 dark:text-neutral-200"
+            >
+              <option value="">All tags</option>
+              {vault.allTags.map((tag) => <option key={tag} value={tag}>#{tag}</option>)}
+            </select>
           )}
         </div>
 
@@ -772,70 +738,48 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
           )}
         </AnimatePresence>
 
-        {/* Folder & Note Tree */}
-        <div className="max-h-64 flex-1 overflow-y-auto px-1.5 py-2 md:max-h-none">
-          {filteredTree.length === 0 ? (
-            <div className="px-3 py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
-              {vault.notePaths.length === 0 ? (
-                <div className="space-y-2">
-                  <p>No Markdown notes in this vault yet.</p>
-                  <button
-                    type="button"
-                    onClick={() => startCreate('note', '')}
-                    className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-neutral-800 dark:bg-blue-600"
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>New Note</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <p>No notes match the current filter.</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setTagFilter('All');
-                    }}
-                    className="font-medium text-neutral-800 hover:underline dark:text-neutral-200"
-                  >
-                    Clear filters
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {filteredTree.map((node) => renderTreeNode(node, 0))}
-            </div>
+        <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-2.5">
+          <h3 className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">{hasFilters ? 'Search results' : 'Files'}</h3>
+          {hasFilters ? (
+            <span role="status" className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+              {searchResults.length} {searchResults.length === 1 ? 'note' : 'notes'}
+            </span>
+          ) : Object.values(expandedFolders).some(Boolean) && (
+            <button type="button" onClick={() => setExpandedFolders({})} className="rounded px-1 py-0.5 text-xs text-neutral-600 hover:underline dark:text-neutral-400">
+              Collapse folders
+            </button>
           )}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          <div key={hasFilters ? 'results' : 'tree'} className="folio-vault-file-view">
+            {hasFilters ? (
+              searchResults.length ? (
+                <div className="space-y-0.5">{searchResults.map(({ path, name }) => renderNoteRow(path, name))}</div>
+              ) : (
+                <div className="space-y-2 px-2 py-4 text-sm text-neutral-600 dark:text-neutral-400">
+                  <p>No matching notes.</p>
+                  <button type="button" onClick={clearFilters} className="rounded text-xs font-medium text-[var(--folio-ink)] hover:underline">Clear filters</button>
+                </div>
+              )
+            ) : vault.tree.length ? (
+              <div className="space-y-0.5">{vault.tree.map((node) => renderTreeNode(node))}</div>
+            ) : (
+              <div className="space-y-2 px-2 py-4 text-sm text-neutral-600 dark:text-neutral-400">
+                <p>No Markdown notes yet.</p>
+                <button type="button" onClick={() => startCreate('note')} className="rounded text-xs font-medium text-[var(--folio-ink)] hover:underline">Create a note</button>
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
-      {/* RIGHT NOTE EDITOR CANVAS */}
-      <section className="flex min-w-0 flex-1 flex-col bg-white dark:bg-[#191918]">
-        {vault.error && (
-          <div className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50/90 px-4 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
-            <span className="truncate">{vault.error}</span>
-            <button
-              type="button"
-              onClick={vault.clearError}
-              className="shrink-0 font-medium underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
+      <section aria-label="Note editor" data-mobile-active={!showMobileFiles} className={`folio-vault-editor ${showMobileFiles ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col bg-white md:flex dark:bg-[#191918]`}>
         {!activeNote ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
             <FileText className="h-8 w-8 text-neutral-300 dark:text-neutral-700" />
             <h2 className="mt-3 font-display text-base font-semibold text-neutral-900 dark:text-neutral-100">
-              {vault.isLoadingNote ? 'Loading note...' : 'Select a note to edit'}
+              {vault.isLoadingNote ? 'Loading note…' : 'Open a note'}
             </h2>
-            <p className="mt-1 max-w-sm text-xs text-neutral-500 dark:text-neutral-400">
-              Choose any Markdown file from the vault tree on the left or create a blank note.
-            </p>
             <button
               type="button"
               onClick={() => startCreate('note', '')}
@@ -851,6 +795,10 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-neutral-200/80 px-4 py-2.5 dark:border-neutral-800 lg:px-8">
               {/* Breadcrumb */}
               <div className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                <button type="button" onClick={() => setMobileFilesOpen(true)} className="folio-vault-action mr-1 inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-[var(--folio-ink)] hover:bg-[var(--folio-tint)] md:hidden">
+                  <ArrowLeft aria-hidden="true" className="size-3.5" />
+                  Files
+                </button>
                 <span className="truncate">{vault.vaultName}</span>
                 {breadcrumbSegments.map((seg, idx) => (
                   <React.Fragment key={`${seg}-${idx}`}>
@@ -1253,6 +1201,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
           </>
         )}
       </section>
+      </div>
     </div>
   );
 };
