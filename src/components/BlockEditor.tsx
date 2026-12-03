@@ -26,11 +26,12 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { DocBlock, DocBlockType } from '../types/workspace';
+import { DocBlock, DocBlockType, ProjectDocPage } from '../types/workspace';
 import { uid } from '../lib/googleWorkspaceApi';
 
 interface BlockEditorProps {
   blocks: DocBlock[];
+  linkedPages?: ProjectDocPage[];
   onChange: (nextBlocks: DocBlock[]) => void;
   compact?: boolean;
   onCreateSubPage?: (title: string, replaceBlockId?: string) => void;
@@ -151,6 +152,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   compact = false,
   onCreateSubPage,
   onOpenPageDoc,
+  linkedPages,
 }) => {
   const [slashBlockId, setSlashBlockId] = useState<string | null>(null);
   const [slashFilter, setSlashFilter] = useState('');
@@ -881,7 +883,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                     <div className="flex min-w-0 items-center gap-2.5">
                       <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
                       <span className="truncate text-sm font-medium text-neutral-900 underline decoration-neutral-300 underline-offset-4 dark:text-neutral-100 dark:decoration-neutral-700">
-                        {block.content || 'Untitled Sub-page'}
+                        {(block.docId && linkedPages?.find((page) => page.id === block.docId)?.title) || block.content || 'Untitled Sub-page'}
                       </span>
                       <span className="shrink-0 text-[11px] text-neutral-400">
                         Sub-page

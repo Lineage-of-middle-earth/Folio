@@ -73,6 +73,17 @@ interface TaskDatabaseProps {
 }
 
 const STATUS_COLUMNS: TaskStatus[] = ['Backlog', 'In Progress', 'In Review', 'Done'];
+const BOARD_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
+
+function formatBoardDate(date: string) {
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) ? date : BOARD_DATE_FORMAT.format(parsed);
+}
+
 const PRIORITIES: TaskPriority[] = ['Low', 'Medium', 'High', 'Urgent'];
 
 const DOC_TEMPLATES: Array<{ id: TaskDocTemplate; label: string }> = [
@@ -307,6 +318,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
               <button
                 key={mode.id}
                 type="button"
+                aria-pressed={viewMode === mode.id}
                 onClick={() => onViewModeChange(mode.id)}
                 className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewMode === mode.id
@@ -336,7 +348,8 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter tasks..."
+              aria-label="Search tasks"
+              placeholder="Search tasks…"
               className="w-40 rounded-lg border border-neutral-200/90 bg-white py-1.5 pl-8 pr-2.5 text-xs text-neutral-800 outline-none transition-colors focus:border-neutral-400 dark:border-neutral-800 dark:bg-[#191918] dark:text-neutral-200 dark:focus:border-neutral-600"
             />
           </div>
@@ -374,7 +387,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
           <button
             type="button"
             onClick={() => createTask('Backlog')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+            className="folio-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>New Task</span>
@@ -436,243 +449,159 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
           </button>
         </div>
       ) : viewMode === 'board' ? (
-        /* BOARD (KANBAN) VIEW */
-        <div className="grid grid-cols-1 items-start gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          {STATUS_COLUMNS.map((columnStatus) => {
-            const colTasks = filteredTasks.filter((t) => t.status === columnStatus);
-            const isDropTarget = dragOverColumn === columnStatus;
+        <div className="folio-board">
+          <section className="folio-board-lanes" aria-label="Kanban board">
+            {STATUS_COLUMNS.map((columnStatus) => {
+              const colTasks = filteredTasks.filter((task) => task.status === columnStatus);
+              const columnId = `${switcherId}-${columnStatus.toLowerCase().replace(' ', '-')}`;
 
-            return (
-              <div
-                key={columnStatus}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOverColumn(columnStatus);
-                }}
-                onDragLeave={() => setDragOverColumn(null)}
-                onDrop={() => handleDropOnColumn(columnStatus)}
-                className={`flex flex-col rounded-lg transition-colors ${
-                  isDropTarget
-                    ? '-m-1.5 bg-blue-50/50 p-1.5 ring-1 ring-blue-400/60 dark:bg-blue-950/25 dark:ring-blue-500/50'
-                    : ''
-                }`}
-              >
-                {/* Column Header */}
-                <div className="mb-2 flex items-center justify-between px-0.5">
-                  <div className="flex items-center gap-1.5">
-                    {statusIcon(columnStatus)}
-                    <span className="font-display text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                      {columnStatus}
-                    </span>
-                    <span className="font-mono text-xs tabular-nums text-neutral-400">
+              return (
+                <section
+                  key={columnStatus}
+                  aria-labelledby={columnId}
+                  data-status={columnStatus}
+                  data-drop-target={dragOverColumn === columnStatus}
+                  onDragOver={(event) => {
+                    if (!draggedTaskId) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                    setDragOverColumn(columnStatus);
+                  }}
+                  onDragLeave={(event) => {
+                    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                      setDragOverColumn(null);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    if (!draggedTaskId) return;
+                    event.preventDefault();
+                    handleDropOnColumn(columnStatus);
+                  }}
+                  className="folio-board-lane"
+                >
+                  <header className="folio-lane-header">
+                    <span className="folio-lane-icon" aria-hidden="true">{statusIcon(columnStatus)}</span>
+                    <h3 id={columnId} className="text-sm font-semibold">{columnStatus}</h3>
+                    <span className="folio-lane-count tabular-nums" aria-label={`${colTasks.length} ${colTasks.length === 1 ? 'task' : 'tasks'}`}>
                       {colTasks.length}
                     </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => createTask(columnStatus)}
-                    className="rounded p-1 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                    title={`Add task to ${columnStatus}`}
-                    aria-label={`Add task to ${columnStatus}`}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  </header>
 
-                {/* Column Cards */}
-                <div className="space-y-2">
-                  <AnimatePresence initial={false}>
-                    {colTasks.map((task) => {
-                      const isDragging = draggedTaskId === task.id;
-                      const taskTags = parseTaskTags(task.tags);
-                      const primaryTagTheme =
-                        taskTags.length > 0
-                          ? getTaskTagColorTheme(taskTags[0], customTagColors)
-                          : null;
-                      const isOverdue =
-                        Boolean(task.dueDate) &&
-                        task.dueDate < todayIso &&
-                        task.status !== 'Done';
+                  <div className="flex-1 space-y-2.5">
+                    <AnimatePresence initial={false}>
+                      {colTasks.map((task) => {
+                        const title = task.title || 'Untitled task';
+                        const taskTags = parseTaskTags(task.tags);
+                        const isOverdue = Boolean(task.dueDate) && task.dueDate < todayIso && task.status !== 'Done';
+                        const isDone = task.status === 'Done';
 
-                      return (
-                        <motion.div
-                          key={task.id}
-                          layout="position"
-                          initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                          animate={{
-                            opacity: isDragging ? 0.5 : 1,
-                            y: 0,
-                            scale: isDragging ? 0.98 : 1,
-                          }}
-                          exit={{ opacity: 0, scale: 0.96 }}
-                          whileHover={{ y: -1.5 }}
-                          whileTap={{ scale: 0.985 }}
-                          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                        >
-                          <div
-                            draggable
-                            onDragStart={() => setDraggedTaskId(task.id)}
-                            onDragEnd={() => {
-                              setDraggedTaskId(null);
-                              setDragOverColumn(null);
-                            }}
-                            onClick={() => setSelectedTaskId(task.id)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedTaskId(task.id);
-                              }
-                            }}
-                            className={`group relative cursor-pointer overflow-hidden rounded-lg border px-2.5 py-2 transition-all hover:shadow-xs ${
-                              primaryTagTheme
-                                ? primaryTagTheme.cardSurfaceClass
-                                : 'border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-[#191918] dark:hover:border-neutral-700'
-                            }`}
+                        return (
+                          <motion.div
+                            key={task.id}
+                            layout="position"
+                            initial={{ opacity: 0, y: 5 }}
+                            animate={{ opacity: draggedTaskId === task.id ? 0.55 : 1, y: 0 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.16 }}
                           >
-                            {/* Top horizontal tag color bar */}
-                            {primaryTagTheme && (
-                              <div
-                                className={`absolute inset-x-0 top-0 h-0.5 ${primaryTagTheme.cardTopBarClass}`}
-                              />
-                            )}
-
-                            {/* Colored Tag Row */}
-                            {taskTags.length > 0 && (
-                              <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
-                                {taskTags.map((tag, tIdx) => {
-                                  const tTheme = getTaskTagColorTheme(tag, customTagColors);
-                                  return (
-                                    <React.Fragment key={`${tag}-${tIdx}`}>
-                                      {tIdx > 0 && (
-                                        <span
-                                          aria-hidden="true"
-                                          className="text-neutral-300 dark:text-neutral-700"
-                                        >
-                                          ·
-                                        </span>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setTagFilter((curr) =>
-                                            curr.toLowerCase() === tag.toLowerCase()
-                                              ? 'All'
-                                              : tag
-                                          );
-                                        }}
-                                        className={`${tTheme.textClass} hover:underline`}
-                                        title={`Filter board by "${tag}"`}
-                                      >
-                                        {tag}
-                                      </button>
-                                    </React.Fragment>
-                                  );
-                                })}
-                              </div>
-                            )}
-
-                            {/* Title + Quick Status Toggle + Linked Doc Indicator */}
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex min-w-0 items-start gap-2">
+                            <article
+                              draggable
+                              onDragStart={(event) => {
+                                event.dataTransfer.effectAllowed = 'move';
+                                event.dataTransfer.setData('text/plain', task.id);
+                                setDraggedTaskId(task.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedTaskId(null);
+                                setDragOverColumn(null);
+                              }}
+                              className="folio-task-card"
+                            >
+                              <div className="flex items-start gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updateTask(task.id, {
-                                      status:
-                                        task.status === 'Done' ? 'In Progress' : 'Done',
-                                    });
-                                  }}
-                                  className="mt-0.5 shrink-0 transition-transform hover:scale-110"
-                                  title={
-                                    task.status === 'Done'
-                                      ? 'Mark In Progress'
-                                      : 'Mark Done'
-                                  }
-                                  aria-label="Toggle task completion"
+                                  onClick={() => updateTask(task.id, { status: isDone ? 'In Progress' : 'Done' })}
+                                  className="relative z-10 -ml-1 grid size-6 shrink-0 place-items-center rounded-md hover:bg-neutral-100 dark:hover:bg-neutral-700"
+                                  aria-label={isDone ? `Reopen ${title}` : `Mark ${title} done`}
+                                  title={isDone ? 'Reopen task' : 'Mark done'}
                                 >
-                                  {statusIcon(task.status)}
+                                  {isDone ? statusIcon('Done') : <Circle className="size-4 text-neutral-400" />}
                                 </button>
-                                <div
-                                  className={`text-[13px] font-medium leading-snug ${
-                                    task.status === 'Done'
-                                      ? 'text-neutral-400 line-through dark:text-neutral-500'
-                                      : 'text-neutral-900 dark:text-neutral-100'
-                                  }`}
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTaskId(task.id)}
+                                  className={`folio-task-title min-w-0 flex-1 text-left text-sm font-semibold leading-6 wrap-anywhere ${isDone ? 'text-neutral-600 dark:text-neutral-300' : ''}`}
                                 >
-                                  {task.title || 'Untitled task'}
-                                </div>
+                                  {title}
+                                </button>
+                                {task.docId && (
+                                  <span
+                                    className="pointer-events-none relative z-10 mt-1 shrink-0 text-blue-700 dark:text-blue-400"
+                                    title={task.dirtyTaskDoc ? 'Linked document has unsynced edits' : 'Linked document'}
+                                  >
+                                    <FileText className="size-3.5" aria-hidden="true" />
+                                  </span>
+                                )}
                               </div>
-                              {task.docId && (
-                                <span
-                                  className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400"
-                                  title={
-                                    task.dirtyTaskDoc
-                                      ? 'Google Doc linked (unsynced edits)'
-                                      : 'Google Doc linked'
-                                  }
-                                >
-                                  <FileText className="h-3.5 w-3.5" />
-                                </span>
+
+                              {task.notes?.trim() && (
+                                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
+                                  {task.notes}
+                                </p>
                               )}
-                            </div>
 
-                            {/* Optional Notes Preview */}
-                            {task.notes && task.notes.trim() && (
-                              <p className="mt-1 line-clamp-2 pl-5 text-xs text-neutral-500 dark:text-neutral-400">
-                                {task.notes}
-                              </p>
-                            )}
+                              {taskTags.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-xs font-medium">
+                                  {taskTags.map((tag, index) => (
+                                    <button
+                                      key={`${tag}-${index}`}
+                                      type="button"
+                                      aria-pressed={tagFilter.toLowerCase() === tag.toLowerCase()}
+                                      onClick={() => setTagFilter((current) => current.toLowerCase() === tag.toLowerCase() ? 'All' : tag)}
+                                      className={`relative z-10 max-w-full truncate rounded-sm hover:underline ${getTaskTagColorTheme(tag, customTagColors).textClass}`}
+                                    >
+                                      {tag}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
 
-                            {/* Card Footer Metadata */}
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-neutral-200/50 pt-1.5 text-[11px] text-neutral-500 dark:border-neutral-800/70 dark:text-neutral-400">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className={priorityTextColor(task.priority)}>
+                              <div className="folio-task-meta">
+                                <span className={`folio-task-priority ${priorityTextColor(task.priority)}`} data-priority={task.priority} title={`${task.priority} priority`}>
                                   {task.priority}
                                 </span>
                                 {task.dueDate && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span
-                                      className={`font-mono text-[11px] tabular-nums ${
-                                        isOverdue
-                                          ? 'font-medium text-red-600 dark:text-red-400'
-                                          : ''
-                                      }`}
-                                    >
-                                      {task.dueDate}
-                                    </span>
-                                  </>
+                                  <time
+                                    dateTime={task.dueDate}
+                                    title={`${isOverdue ? 'Overdue' : 'Due'} ${task.dueDate}`}
+                                    className={`inline-flex items-center gap-1 ${isOverdue ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}
+                                  >
+                                    <Calendar className="size-3" aria-hidden="true" />
+                                    {formatBoardDate(task.dueDate)}
+                                  </time>
                                 )}
+                                {task.assignee && <span className="basis-full truncate">{task.assignee}</span>}
                               </div>
-                              {task.assignee && (
-                                <span className="max-w-[115px] truncate text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
-                                  {task.assignee}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </motion.div>
-                      );
-                    })}
-                  </AnimatePresence>
-                </div>
+                            </article>
+                          </motion.div>
+                        );
+                      })}
+                    </AnimatePresence>
+                  </div>
 
-                {/* Quick Add Task in Column Footer */}
-                <button
-                  type="button"
-                  onClick={() => createTask(columnStatus)}
-                  className="mt-1.5 flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-medium text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-200"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>New task</span>
-                </button>
-              </div>
-            );
-          })}
+                  <button
+                    type="button"
+                    onClick={() => createTask(columnStatus)}
+                    aria-label={`Add task to ${columnStatus}`}
+                    className="folio-lane-add flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-medium"
+                  >
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    Add task
+                  </button>
+                </section>
+              );
+            })}
+          </section>
         </div>
       ) : viewMode === 'table' ? (
         /* TABLE (SPREADSHEET) VIEW */
@@ -1416,6 +1345,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                 ) : (
                   <>
                     <BlockEditor
+                      linkedPages={extraDocs}
                       blocks={
                         selectedTask.docId
                           ? selectedTask.docBlocks && selectedTask.docBlocks.length > 0

@@ -39,6 +39,7 @@ interface DocumentsHubProps {
   onLoadDoc: (doc: ProjectDocPage) => Promise<void>;
   onPullDoc: (doc: ProjectDocPage) => Promise<void>;
   onPushDoc: (doc: ProjectDocPage) => void;
+  onRenameDoc: (doc: ProjectDocPage, title: string) => void;
   onDocBlocksChange: (docId: string, blocks: DocBlock[]) => void;
   onLinkExistingDoc: () => void;
   onCreateSubPage?: (
@@ -56,6 +57,40 @@ const DOC_TEMPLATES: Array<{ id: TaskDocTemplate; label: string; description: st
   { id: 'meeting', label: 'Meeting Notes', description: 'Agenda, decisions & actions' },
 ];
 
+function DocumentTitle({ title, onRename }: { title: string; onRename: (title: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const commit = () => {
+    const nextTitle = draft?.trim();
+    setDraft(null);
+    if (nextTitle && nextTitle !== title) onRename(nextTitle);
+  };
+
+  return (
+    <h1>
+      <input
+        aria-label="Document title"
+        type="text"
+        value={draft ?? title}
+        onChange={(event) => setDraft(event.currentTarget.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === 'Escape' && draft !== null) {
+            event.preventDefault();
+            event.stopPropagation();
+            setDraft(null);
+          }
+        }}
+        className="w-full min-w-0 rounded-md bg-transparent font-display text-3xl font-semibold tracking-tight text-neutral-900 hover:bg-neutral-50 sm:text-4xl dark:text-neutral-50 dark:hover:bg-neutral-800"
+      />
+    </h1>
+  );
+}
+
 export const DocumentsHub: React.FC<DocumentsHubProps> = ({
   project,
   autoSyncEnabled,
@@ -70,6 +105,7 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
   onLoadDoc,
   onPullDoc,
   onPushDoc,
+  onRenameDoc,
   onDocBlocksChange,
   onLinkExistingDoc,
   onCreateSubPage,
@@ -674,9 +710,11 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
             <div className="flex-1 overflow-y-auto">
               <div className="mx-auto w-full max-w-4xl space-y-6 px-6 py-8 sm:px-10">
                 <div className="border-b border-neutral-200 pb-4 dark:border-neutral-800">
-                  <h1 className="font-display text-3xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 sm:text-4xl">
-                    {activeDoc.title}
-                  </h1>
+                  <DocumentTitle
+                    key={activeDoc.id}
+                    title={activeDoc.title}
+                    onRename={(title) => onRenameDoc(activeDoc, title)}
+                  />
                   <p className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                     Standalone Google Doc · Use the formatting bar or type <code className="rounded bg-neutral-100 px-1 py-0.5 font-mono dark:bg-neutral-800">/</code> for headings, checklists, callouts, and code blocks.
                   </p>
@@ -695,6 +733,7 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
                 ) : (
                   <>
                     <BlockEditor
+                      linkedPages={project.extraDocs}
                       blocks={
                         activeDoc.blocks.length > 0
                           ? activeDoc.blocks

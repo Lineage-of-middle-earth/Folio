@@ -2023,10 +2023,10 @@ export default function App() {
   // Rename Drive file (or local file in Guest Mode)
   const handleRenameFile = (
     project: ProjectWorkspace,
-    file: DriveFileItem,
+    file: Pick<DriveFileItem, 'id' | 'name'>,
     newName: string
   ) => {
-    if (isGuestMode) {
+    const updateName = () =>
       updateLocalProject(project.id, (p) => ({
         ...p,
         driveFiles: p.driveFiles.map((f) =>
@@ -2038,6 +2038,8 @@ export default function App() {
         sheetTitle: p.sheetId === file.id ? newName : p.sheetTitle,
         docTitle: p.docId === file.id ? newName : p.docTitle,
       }));
+    if (isGuestMode) {
+      updateName();
       logActivity(project.title, 'Drive', `Renamed "${file.name}" to "${newName}" locally`);
       showToast(`Renamed to "${newName}"`);
       return;
@@ -2052,17 +2054,7 @@ export default function App() {
         const freshToken = requireToken();
         if (!freshToken) return;
         await renameDriveFile(freshToken, file.id, newName);
-        updateLocalProject(project.id, (p) => ({
-          ...p,
-          driveFiles: p.driveFiles.map((f) =>
-            f.id === file.id ? { ...f, name: newName } : f
-          ),
-          extraDocs: p.extraDocs.map((d) =>
-            d.id === file.id ? { ...d, title: newName } : d
-          ),
-          sheetTitle: p.sheetId === file.id ? newName : p.sheetTitle,
-          docTitle: p.docId === file.id ? newName : p.docTitle,
-        }));
+        updateName();
         logActivity(project.title, 'Drive', `Renamed "${file.name}" to "${newName}"`);
         showToast(`Renamed to "${newName}"`);
       },
@@ -4655,6 +4647,9 @@ export default function App() {
                 onLoadExtraDoc={(doc) => handleLoadExtraDoc(activeProject, doc)}
                 onPullExtraDoc={(doc) => handlePullExtraDoc(activeProject, doc)}
                 onPushExtraDoc={(doc) => handlePushExtraDoc(activeProject, doc)}
+                onRenameExtraDoc={(doc, title) =>
+                  handleRenameFile(activeProject, { id: doc.id, name: doc.title }, title)
+                }
                 onExtraDocBlocksChange={(docId, blocks) =>
                   updateLocalProject(activeProject.id, (p) => ({
                     ...p,

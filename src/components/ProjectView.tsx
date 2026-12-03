@@ -66,6 +66,7 @@ interface ProjectViewProps {
   onLoadExtraDoc: (doc: ProjectDocPage) => Promise<void>;
   onPullExtraDoc: (doc: ProjectDocPage) => Promise<void>;
   onPushExtraDoc: (doc: ProjectDocPage) => void;
+  onRenameExtraDoc: (doc: ProjectDocPage, title: string) => void;
   onExtraDocBlocksChange: (docId: string, blocks: DocBlock[]) => void;
   onLinkExtraDoc: () => void;
   onCreateSubPage: (
@@ -130,6 +131,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
   onLoadExtraDoc,
   onPullExtraDoc,
   onPushExtraDoc,
+  onRenameExtraDoc,
   onExtraDocBlocksChange,
   onLinkExtraDoc,
   onCreateSubPage,
@@ -252,7 +254,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
         className={
           fullWidth
             ? 'w-full max-w-none px-4 sm:px-6 transition-all duration-200'
-            : 'mx-auto max-w-[960px] px-6 lg:px-10 transition-all duration-200'
+            : `mx-auto ${activeTab === 'board' ? 'max-w-[1160px]' : 'max-w-[960px]'} px-6 lg:px-10 transition-all duration-200`
         }
       >
         {/* Icon + Title Header */}
@@ -617,6 +619,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
             >
               <BlockEditor
                 blocks={project.blocks}
+                linkedPages={project.extraDocs}
                 onChange={onBlocksChange}
                 onCreateSubPage={
                   project.docId
@@ -690,6 +693,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
                 onLoadDoc={onLoadExtraDoc}
                 onPullDoc={onPullExtraDoc}
                 onPushDoc={onPushExtraDoc}
+                onRenameDoc={onRenameExtraDoc}
                 onDocBlocksChange={onExtraDocBlocksChange}
                 onLinkExistingDoc={onLinkExtraDoc}
                 onCreateSubPage={(parentDocId, parentTitle, title, replaceBlockId) =>
