@@ -24,10 +24,11 @@ import {
 } from '../types/workspace';
 import { buildStandaloneDocStarterBlocks } from '../lib/googleWorkspaceApi';
 import { BlockEditor } from './BlockEditor';
-import { GoogleDocTabsButton } from './GoogleDocTabsButton';
+import { GoogleDocTabsLayout } from './GoogleDocTabsLayout';
 
 interface DocumentsHubProps {
   project: ProjectWorkspace;
+  docsToken?: string | null;
   getDocsToken?: () => Promise<string | null>;
   autoSyncEnabled: boolean;
   loadingDocIds: Record<string, boolean>;
@@ -95,6 +96,7 @@ function DocumentTitle({ title, onRename }: { title: string; onRename: (title: s
 
 export const DocumentsHub: React.FC<DocumentsHubProps> = ({
   project,
+  docsToken,
   getDocsToken,
   autoSyncEnabled,
   loadingDocIds,
@@ -668,7 +670,6 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                <GoogleDocTabsButton docId={activeDoc.id} getToken={getDocsToken} />
                 {activeDoc.url && <a
                   href={activeDoc.url}
                   target="_blank"
@@ -724,69 +725,71 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
                   </p>
                 </div>
 
-                {loadingDocIds[activeDoc.id] || activeDoc.blocks === undefined ? (
-                  <div className="space-y-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] p-6 dark:border-neutral-800 dark:bg-[#20201E]">
-                    <div className="flex items-center gap-2 text-xs text-neutral-500">
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      <span>Loading document from Google Docs...</span>
-                    </div>
-                    <div className="h-7 w-2/3 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                    <div className="h-4 w-full animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                    <div className="h-4 w-5/6 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                  </div>
-                ) : (
-                  <>
-                    <BlockEditor
-                      linkedPages={project.extraDocs}
-                      blocks={
-                        activeDoc.blocks.length > 0
-                          ? activeDoc.blocks
-                          : buildStandaloneDocStarterBlocks(activeDoc.title, 'blank')
-                      }
-                      onChange={(nextBlocks) => onDocBlocksChange(activeDoc.id, nextBlocks)}
-                      onCreateSubPage={
-                        onCreateSubPage
-                          ? (title, replaceBlockId) =>
-                              onCreateSubPage(
-                                activeDoc.id,
-                                activeDoc.title,
-                                title,
-                                replaceBlockId
-                              )
-                          : undefined
-                      }
-                      onOpenPageDoc={(docId) => onSelectDocId(docId)}
-                    />
-
-                    {activeChildPages.length > 0 && (
-                      <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
-                        <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                          Sub-Pages inside "{activeDoc.title}" ({activeChildPages.length})
-                        </h3>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                          {activeChildPages.map((sub) => (
-                            <button
-                              key={sub.id}
-                              type="button"
-                              onClick={() => onSelectDocId(sub.id)}
-                              className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                                <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
-                                  {sub.title}
-                                </span>
-                              </div>
-                              <span className="text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 shrink-0">
-                                Open →
-                              </span>
-                            </button>
-                          ))}
-                        </div>
+                <GoogleDocTabsLayout docId={activeDoc.id} token={docsToken} getToken={getDocsToken}>
+                  {loadingDocIds[activeDoc.id] || activeDoc.blocks === undefined ? (
+                    <div className="space-y-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] p-6 dark:border-neutral-800 dark:bg-[#20201E]">
+                      <div className="flex items-center gap-2 text-xs text-neutral-500">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        <span>Loading document from Google Docs...</span>
                       </div>
-                    )}
-                  </>
-                )}
+                      <div className="h-7 w-2/3 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+                      <div className="h-4 w-full animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+                      <div className="h-4 w-5/6 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+                    </div>
+                  ) : (
+                    <>
+                      <BlockEditor
+                        linkedPages={project.extraDocs}
+                        blocks={
+                          activeDoc.blocks.length > 0
+                            ? activeDoc.blocks
+                            : buildStandaloneDocStarterBlocks(activeDoc.title, 'blank')
+                        }
+                        onChange={(nextBlocks) => onDocBlocksChange(activeDoc.id, nextBlocks)}
+                        onCreateSubPage={
+                          onCreateSubPage
+                            ? (title, replaceBlockId) =>
+                                onCreateSubPage(
+                                  activeDoc.id,
+                                  activeDoc.title,
+                                  title,
+                                  replaceBlockId
+                                )
+                            : undefined
+                        }
+                        onOpenPageDoc={(docId) => onSelectDocId(docId)}
+                      />
+
+                      {activeChildPages.length > 0 && (
+                        <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
+                          <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                            Sub-Pages inside "{activeDoc.title}" ({activeChildPages.length})
+                          </h3>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            {activeChildPages.map((sub) => (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => onSelectDocId(sub.id)}
+                                className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                                  <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
+                                    {sub.title}
+                                  </span>
+                                </div>
+                                <span className="text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 shrink-0">
+                                  Open →
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </GoogleDocTabsLayout>
               </div>
             </div>
           </motion.div>

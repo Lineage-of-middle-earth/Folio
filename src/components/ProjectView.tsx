@@ -32,13 +32,14 @@ import { COVER_PRESETS } from '../lib/coverAssets';
 import { BlockEditor } from './BlockEditor';
 import { CoverPickerModal } from './CoverPickerModal';
 import { DocumentsHub } from './DocumentsHub';
-import { GoogleDocTabsButton } from './GoogleDocTabsButton';
+import { GoogleDocTabsLayout } from './GoogleDocTabsLayout';
 import { TaskDatabase } from './TaskDatabase';
 import { DriveFilesPanel } from './DriveFilesPanel';
 
 interface ProjectViewProps {
   project: ProjectWorkspace;
   isGuestMode: boolean;
+  docsToken?: string | null;
   getDocsToken?: () => Promise<string | null>;
   activeTab: ProjectTabView;
   isPulling: boolean;
@@ -105,6 +106,7 @@ const QUICK_ICONS = ['📋', '📐', '🗂️', '🧭', '📦', '⚡', '🌿', '
 export const ProjectView: React.FC<ProjectViewProps> = ({
   project,
   isGuestMode,
+  docsToken,
   getDocsToken,
   activeTab,
   isPulling,
@@ -352,9 +354,6 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
                 <FileText className="h-3.5 w-3.5 text-blue-600/90" />
                 <span>Doc</span>
               </a>
-              {activeTab === 'page' && (
-                <GoogleDocTabsButton docId={project.docId} getToken={getDocsToken} />
-              )}
               <span aria-hidden="true" className="text-neutral-300 dark:text-neutral-700">·</span>
             </>
           )}
@@ -623,57 +622,58 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-6"
             >
-              <BlockEditor
-                blocks={project.blocks}
-                linkedPages={project.extraDocs}
-                onChange={onBlocksChange}
-                onCreateSubPage={
-                  project.docId
-                    ? (title, replaceBlockId) =>
-                        onCreateSubPage(
-                          { kind: 'brief' },
-                          project.docId!,
-                          project.docTitle || `${project.title} — Brief`,
-                          title,
-                          replaceBlockId
-                        )
-                    : undefined
-                }
-                onOpenPageDoc={onOpenSubPage}
-              />
+              <GoogleDocTabsLayout docId={project.docId} token={docsToken} getToken={getDocsToken}>
+                <BlockEditor
+                  blocks={project.blocks}
+                  linkedPages={project.extraDocs}
+                  onChange={onBlocksChange}
+                  onCreateSubPage={
+                    project.docId
+                      ? (title, replaceBlockId) =>
+                          onCreateSubPage(
+                            { kind: 'brief' },
+                            project.docId!,
+                            project.docTitle || `${project.title} — Brief`,
+                            title,
+                            replaceBlockId
+                          )
+                      : undefined
+                  }
+                  onOpenPageDoc={onOpenSubPage}
+                />
 
-              {project.docId &&
-                (() => {
-                  const briefSubPages = project.extraDocs.filter(
-                    (d) => d.parentDocId === project.docId
-                  );
-                  if (briefSubPages.length === 0) return null;
-                  return (
-                    <div className="border-t border-neutral-200 pt-5 dark:border-neutral-800">
-                      <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                        Subpages
-                      </h3>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {briefSubPages.map((sub) => (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            onClick={() => onOpenSubPage(sub.id)}
-                            className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                              <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
-                                {sub.title}
-                              </span>
-                            </div>
-                          </button>
-                        ))}
+                {project.docId &&
+                  (() => {
+                    const briefSubPages = project.extraDocs.filter(
+                      (d) => d.parentDocId === project.docId
+                    );
+                    if (briefSubPages.length === 0) return null;
+                    return (
+                      <div className="border-t border-neutral-200 pt-5 dark:border-neutral-800">
+                        <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                          Subpages
+                        </h3>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          {briefSubPages.map((sub) => (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              onClick={() => onOpenSubPage(sub.id)}
+                              className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                                <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
+                                  {sub.title}
+                                </span>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })()}
-
+                    );
+                  })()}
+              </GoogleDocTabsLayout>
             </motion.div>
           )}
 
@@ -686,6 +686,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <DocumentsHub
+                docsToken={docsToken}
                 getDocsToken={getDocsToken}
                 project={project}
                 autoSyncEnabled={autoSyncEnabled}
@@ -730,6 +731,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               <TaskDatabase
                 key={project.id}
                 projectId={project.id}
+                docsToken={docsToken}
                 getDocsToken={getDocsToken}
                 tasks={project.tasks}
                 viewMode={activeTab}

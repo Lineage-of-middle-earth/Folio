@@ -20,11 +20,12 @@ import {
 import { DocBlock, StandalonePage } from '../types/workspace';
 import { COVER_PRESETS } from '../lib/coverAssets';
 import { BlockEditor } from './BlockEditor';
-import { GoogleDocTabsButton } from './GoogleDocTabsButton';
+import { GoogleDocTabsLayout } from './GoogleDocTabsLayout';
 import { CoverPickerModal } from './CoverPickerModal';
 
 interface StandalonePageViewProps {
   page: StandalonePage;
+  docsToken?: string | null;
   getDocsToken?: () => Promise<string | null>;
   allPages: StandalonePage[];
   isPulling: boolean;
@@ -51,6 +52,7 @@ const PAGE_ICONS = ['📄', '📝', '📌', '💡', '📑', '🧭', '⚡', '🌿
 
 export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
   page,
+  docsToken,
   getDocsToken,
   allPages,
   isPulling,
@@ -261,7 +263,6 @@ export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
                   <span>Google Doc</span>
                   <ExternalLink className="h-3 w-3 opacity-60" />
                 </a>
-                <GoogleDocTabsButton docId={page.id} getToken={getDocsToken} />
                 <span aria-hidden="true" className="text-neutral-300 dark:text-neutral-700">
                   ·
                 </span>
@@ -382,42 +383,44 @@ export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
 
         {/* Block Editor */}
         <div className="mt-7 space-y-8">
-          <BlockEditor
-            blocks={page.blocks}
-            onChange={onBlocksChange}
-            onCreateSubPage={(title, replaceBlockId) =>
-              onCreateSubPage(title, replaceBlockId)
-            }
-            onOpenPageDoc={(docId) => onOpenPage(docId)}
-          />
+          <GoogleDocTabsLayout docId={page.docUrl ? page.id : null} token={docsToken} getToken={getDocsToken}>
+            <BlockEditor
+              blocks={page.blocks}
+              onChange={onBlocksChange}
+              onCreateSubPage={(title, replaceBlockId) =>
+                onCreateSubPage(title, replaceBlockId)
+              }
+              onOpenPageDoc={(docId) => onOpenPage(docId)}
+            />
 
-          {subPages.length > 0 && (
-            <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
-              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                Sub-Pages inside "{page.title}" ({subPages.length})
-              </h3>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {subPages.map((sub) => (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => onOpenPage(sub.id)}
-                    className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span>{sub.icon}</span>
-                      <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
-                        {sub.title}
+            {subPages.length > 0 && (
+              <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                  Sub-Pages inside "{page.title}" ({subPages.length})
+                </h3>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {subPages.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => onOpenPage(sub.id)}
+                      className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span>{sub.icon}</span>
+                        <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
+                          {sub.title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200">
+                        Open →
                       </span>
-                    </div>
-                    <span className="shrink-0 text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200">
-                      Open →
-                    </span>
-                  </button>
-                ))}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </GoogleDocTabsLayout>
         </div>
       </div>
     </div>

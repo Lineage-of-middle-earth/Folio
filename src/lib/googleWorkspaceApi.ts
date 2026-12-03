@@ -619,6 +619,24 @@ export async function fetchGoogleDocTabs(
   return collectDocTabs(doc.tabs ?? []);
 }
 
+export async function addGoogleDocTab(
+  token: string,
+  documentId: string,
+  title: string,
+  index: number
+): Promise<void> {
+  await workspaceFetch(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}:batchUpdate`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [{ addDocumentTab: { tabProperties: { title, index } } }],
+      }),
+    }
+  );
+}
+
 export async function fetchDocBlocks(
   token: string,
   documentId: string

@@ -1,0 +1,10 @@
+.folio-doc-tabs-layout { container: doc-tabs / inline-size; }
+.folio-doc-tabs-grid { display: grid; align-items: start; gap: 1rem; }
+.folio-doc-tabs-panel { grid-row: 1; min-width: 0; }
+@container doc-tabs (min-width: 32rem) {
+  .folio-doc-tabs-grid { grid-template-columns: minmax(0, 1fr) 11rem; gap: 1.25rem; }
+  .folio-doc-tabs-panel { grid-row: auto; position: sticky; top: .75rem; }
+}
+@container doc-tabs (min-width: 49rem) {
+  .folio-doc-tabs-grid { grid-template-columns: minmax(0, 1fr) 13rem; gap: 1.75rem; }
+}

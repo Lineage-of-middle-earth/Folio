@@ -45,11 +45,12 @@ import {
   saveProjectTags,
 } from '../lib/tagColors';
 import { BlockEditor } from './BlockEditor';
-import { GoogleDocTabsButton } from './GoogleDocTabsButton';
+import { GoogleDocTabsLayout } from './GoogleDocTabsLayout';
 
 interface TaskDatabaseProps {
   projectId: string;
   tasks: TaskItem[];
+  docsToken?: string | null;
   getDocsToken?: () => Promise<string | null>;
   viewMode: 'board' | 'table' | 'list';
   onViewModeChange: (mode: 'board' | 'table' | 'list') => void;
@@ -127,6 +128,7 @@ function priorityTextColor(priority: TaskPriority): string {
 export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
   projectId,
   tasks,
+  docsToken,
   getDocsToken,
   viewMode,
   onViewModeChange,
@@ -1070,7 +1072,6 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 {selectedTask.docId && (
                   <>
-                    <GoogleDocTabsButton docId={selectedTask.docId} getToken={getDocsToken} />
                     {selectedTask.docUrl && (
                       <a
                         href={selectedTask.docUrl}
@@ -1433,87 +1434,89 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                 )}
 
                 {/* Full Whole-Screen Document Block Editor */}
-                {selectedTask.docId && loadingTaskDocIds[selectedTask.id] ? (
-                  <div className="space-y-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] p-6 dark:border-neutral-800 dark:bg-[#20201E]">
-                    <div className="flex items-center gap-2 text-xs text-neutral-500">
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      <span>Loading document from Google Docs...</span>
+                <GoogleDocTabsLayout docId={selectedTask.docId} token={docsToken} getToken={getDocsToken}>
+                  {selectedTask.docId && loadingTaskDocIds[selectedTask.id] ? (
+                    <div className="space-y-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] p-6 dark:border-neutral-800 dark:bg-[#20201E]">
+                      <div className="flex items-center gap-2 text-xs text-neutral-500">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        <span>Loading document from Google Docs...</span>
+                      </div>
+                      <div className="h-7 w-2/3 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+                      <div className="h-4 w-full animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+                      <div className="h-4 w-5/6 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
                     </div>
-                    <div className="h-7 w-2/3 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                    <div className="h-4 w-full animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                    <div className="h-4 w-5/6 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                  </div>
-                ) : (
-                  <>
-                    <BlockEditor
-                      linkedPages={extraDocs}
-                      blocks={
-                        selectedTask.docId
-                          ? selectedTask.docBlocks && selectedTask.docBlocks.length > 0
-                            ? selectedTask.docBlocks
-                            : buildTaskDocStarterBlocks(selectedTask, 'blank')
-                          : getDraftBlocks(selectedTask)
-                      }
-                      onChange={(nextBlocks) => {
-                        if (selectedTask.docId) {
-                          onTaskDocBlocksChange(selectedTask.id, nextBlocks);
-                        } else {
-                          setDraftBlocksMap((prev) => ({
-                            ...prev,
-                            [selectedTask.id]: nextBlocks,
-                          }));
+                  ) : (
+                    <>
+                      <BlockEditor
+                        linkedPages={extraDocs}
+                        blocks={
+                          selectedTask.docId
+                            ? selectedTask.docBlocks && selectedTask.docBlocks.length > 0
+                              ? selectedTask.docBlocks
+                              : buildTaskDocStarterBlocks(selectedTask, 'blank')
+                            : getDraftBlocks(selectedTask)
                         }
-                      }}
-                      onCreateSubPage={
-                        selectedTask.docId && onCreateSubPage
-                          ? (title, replaceBlockId) =>
-                              onCreateSubPage(
-                                selectedTask.docId!,
-                                selectedTask.docTitle || selectedTask.title || 'Task Document',
-                                title,
-                                replaceBlockId
-                              )
-                          : undefined
-                      }
-                      onOpenPageDoc={onOpenSubPage}
-                    />
+                        onChange={(nextBlocks) => {
+                          if (selectedTask.docId) {
+                            onTaskDocBlocksChange(selectedTask.id, nextBlocks);
+                          } else {
+                            setDraftBlocksMap((prev) => ({
+                              ...prev,
+                              [selectedTask.id]: nextBlocks,
+                            }));
+                          }
+                        }}
+                        onCreateSubPage={
+                          selectedTask.docId && onCreateSubPage
+                            ? (title, replaceBlockId) =>
+                                onCreateSubPage(
+                                  selectedTask.docId!,
+                                  selectedTask.docTitle || selectedTask.title || 'Task Document',
+                                  title,
+                                  replaceBlockId
+                                )
+                            : undefined
+                        }
+                        onOpenPageDoc={onOpenSubPage}
+                      />
 
-                    {selectedTask.docId &&
-                      (() => {
-                        const taskSubPages = extraDocs.filter(
-                          (d) => d.parentDocId === selectedTask.docId
-                        );
-                        if (taskSubPages.length === 0) return null;
-                        return (
-                          <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
-                            <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                              Sub-Pages inside this Task ({taskSubPages.length})
-                            </h3>
-                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                              {taskSubPages.map((sub) => (
-                                <button
-                                  key={sub.id}
-                                  type="button"
-                                  onClick={() => onOpenSubPage?.(sub.id)}
-                                  className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
-                                >
-                                  <div className="flex min-w-0 items-center gap-2.5">
-                                    <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                                    <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
-                                      {sub.title}
+                      {selectedTask.docId &&
+                        (() => {
+                          const taskSubPages = extraDocs.filter(
+                            (d) => d.parentDocId === selectedTask.docId
+                          );
+                          if (taskSubPages.length === 0) return null;
+                          return (
+                            <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
+                              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                                Sub-Pages inside this Task ({taskSubPages.length})
+                              </h3>
+                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                {taskSubPages.map((sub) => (
+                                  <button
+                                    key={sub.id}
+                                    type="button"
+                                    onClick={() => onOpenSubPage?.(sub.id)}
+                                    className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                      <FileText className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                                      <span className="truncate text-sm font-medium text-neutral-900 group-hover:underline dark:text-neutral-100">
+                                        {sub.title}
+                                      </span>
+                                    </div>
+                                    <span className="text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 shrink-0">
+                                      Open →
                                     </span>
-                                  </div>
-                                  <span className="text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 shrink-0">
-                                    Open →
-                                  </span>
-                                </button>
-                              ))}
+                                  </button>
+                                ))}
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })()}
-                  </>
-                )}
+                          );
+                        })()}
+                    </>
+                  )}
+                </GoogleDocTabsLayout>
               </div>
             </div>
 
