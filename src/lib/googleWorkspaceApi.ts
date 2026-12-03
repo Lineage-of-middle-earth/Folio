@@ -579,6 +579,46 @@ interface GoogleDocResource {
   >;
 }
 
+interface GoogleDocTabResource {
+  tabProperties?: { tabId?: string; title?: string; index?: number };
+  childTabs?: GoogleDocTabResource[];
+}
+
+export interface GoogleDocTab {
+  id: string;
+  title: string;
+  children: GoogleDocTab[];
+}
+
+function collectDocTabs(tabs: GoogleDocTabResource[]): GoogleDocTab[] {
+  return [...tabs]
+    .sort((a, b) => (a.tabProperties?.index ?? 0) - (b.tabProperties?.index ?? 0))
+    .flatMap(({ tabProperties, childTabs }) => {
+      if (!tabProperties?.tabId) return [];
+      return [{
+        id: tabProperties.tabId,
+        title: tabProperties.title || 'Untitled tab',
+        children: collectDocTabs(childTabs ?? []),
+      }];
+    });
+}
+
+export async function fetchGoogleDocTabs(
+  token: string,
+  documentId: string,
+  signal?: AbortSignal
+): Promise<GoogleDocTab[]> {
+  // Google Docs supports three tab levels. Fetch names and IDs without loading document bodies.
+  const fields = 'tabs(tabProperties,childTabs(tabProperties,childTabs(tabProperties)))';
+  const query = new URLSearchParams({ includeTabsContent: 'true', fields });
+  const doc = await workspaceFetch<{ tabs?: GoogleDocTabResource[] }>(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}?${query}`,
+    token,
+    { signal }
+  );
+  return collectDocTabs(doc.tabs ?? []);
+}
+
 export async function fetchDocBlocks(
   token: string,
   documentId: string

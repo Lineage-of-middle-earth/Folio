@@ -42,9 +42,11 @@ import {
   saveCustomTagColor,
 } from '../lib/tagColors';
 import { BlockEditor } from './BlockEditor';
+import { GoogleDocTabsButton } from './GoogleDocTabsButton';
 
 interface TaskDatabaseProps {
   tasks: TaskItem[];
+  getDocsToken?: () => Promise<string | null>;
   viewMode: 'board' | 'table' | 'list';
   onViewModeChange: (mode: 'board' | 'table' | 'list') => void;
   onTasksChange: (nextTasks: TaskItem[]) => void;
@@ -120,6 +122,7 @@ function priorityTextColor(priority: TaskPriority): string {
 
 export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
   tasks,
+  getDocsToken,
   viewMode,
   onViewModeChange,
   onTasksChange,
@@ -963,6 +966,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 {selectedTask.docId && (
                   <>
+                    <GoogleDocTabsButton docId={selectedTask.docId} getToken={getDocsToken} />
                     {selectedTask.docUrl && (
                       <a
                         href={selectedTask.docUrl}

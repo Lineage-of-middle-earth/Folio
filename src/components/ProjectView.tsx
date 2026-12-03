@@ -32,12 +32,14 @@ import { COVER_PRESETS } from '../lib/coverAssets';
 import { BlockEditor } from './BlockEditor';
 import { CoverPickerModal } from './CoverPickerModal';
 import { DocumentsHub } from './DocumentsHub';
+import { GoogleDocTabsButton } from './GoogleDocTabsButton';
 import { TaskDatabase } from './TaskDatabase';
 import { DriveFilesPanel } from './DriveFilesPanel';
 
 interface ProjectViewProps {
   project: ProjectWorkspace;
   isGuestMode: boolean;
+  getDocsToken?: () => Promise<string | null>;
   activeTab: ProjectTabView;
   isPulling: boolean;
   isSyncing: boolean;
@@ -103,6 +105,7 @@ const QUICK_ICONS = ['📋', '📐', '🗂️', '🧭', '📦', '⚡', '🌿', '
 export const ProjectView: React.FC<ProjectViewProps> = ({
   project,
   isGuestMode,
+  getDocsToken,
   activeTab,
   isPulling,
   isSyncing,
@@ -349,6 +352,9 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
                 <FileText className="h-3.5 w-3.5 text-blue-600/90" />
                 <span>Doc</span>
               </a>
+              {activeTab === 'page' && (
+                <GoogleDocTabsButton docId={project.docId} getToken={getDocsToken} />
+              )}
               <span aria-hidden="true" className="text-neutral-300 dark:text-neutral-700">·</span>
             </>
           )}
@@ -680,6 +686,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <DocumentsHub
+                getDocsToken={getDocsToken}
                 project={project}
                 autoSyncEnabled={autoSyncEnabled}
                 loadingDocIds={loadingExtraDocIds}
@@ -721,6 +728,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <TaskDatabase
+                getDocsToken={getDocsToken}
                 tasks={project.tasks}
                 viewMode={activeTab}
                 onViewModeChange={(mode) => {

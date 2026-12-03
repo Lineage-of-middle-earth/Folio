@@ -4407,6 +4407,7 @@ export default function App() {
             >
               <StandalonePageView
                 page={activeStandalonePage}
+                getDocsToken={isGuestMode ? undefined : requireTokenAsync}
                 allPages={standalonePages}
                 isPulling={Boolean(pullingStandaloneIds[activeStandalonePage.id])}
                 isSyncing={Boolean(syncingStandaloneIds[activeStandalonePage.id])}
@@ -4571,6 +4572,7 @@ export default function App() {
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
             >
               <ProjectView
+                getDocsToken={isGuestMode ? undefined : requireTokenAsync}
                 isGuestMode={isGuestMode}
                 project={activeProject}
                 activeTab={activeTab}
@@ -4795,6 +4797,7 @@ export default function App() {
             >
               <StandalonePageView
                 page={sidePeekStandalonePage}
+                getDocsToken={isGuestMode ? undefined : requireTokenAsync}
                 allPages={standalonePages}
                 isPulling={Boolean(pullingStandaloneIds[sidePeekStandalonePage.id])}
                 isSyncing={Boolean(syncingStandaloneIds[sidePeekStandalonePage.id])}

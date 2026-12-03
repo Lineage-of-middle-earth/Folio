@@ -24,9 +24,11 @@ import {
 } from '../types/workspace';
 import { buildStandaloneDocStarterBlocks } from '../lib/googleWorkspaceApi';
 import { BlockEditor } from './BlockEditor';
+import { GoogleDocTabsButton } from './GoogleDocTabsButton';
 
 interface DocumentsHubProps {
   project: ProjectWorkspace;
+  getDocsToken?: () => Promise<string | null>;
   autoSyncEnabled: boolean;
   loadingDocIds: Record<string, boolean>;
   syncingDocIds: Record<string, boolean>;
@@ -93,6 +95,7 @@ function DocumentTitle({ title, onRename }: { title: string; onRename: (title: s
 
 export const DocumentsHub: React.FC<DocumentsHubProps> = ({
   project,
+  getDocsToken,
   autoSyncEnabled,
   loadingDocIds,
   syncingDocIds,
@@ -665,7 +668,8 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                <a
+                <GoogleDocTabsButton docId={activeDoc.id} getToken={getDocsToken} />
+                {activeDoc.url && <a
                   href={activeDoc.url}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -673,7 +677,7 @@ export const DocumentsHub: React.FC<DocumentsHubProps> = ({
                 >
                   <span>Open in Google Docs</span>
                   <ExternalLink className="h-3 w-3" />
-                </a>
+                </a>}
                 <button
                   type="button"
                   onClick={() => onPullDoc(activeDoc)}

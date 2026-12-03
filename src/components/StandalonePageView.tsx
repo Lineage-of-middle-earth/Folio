@@ -20,10 +20,12 @@ import {
 import { DocBlock, StandalonePage } from '../types/workspace';
 import { COVER_PRESETS } from '../lib/coverAssets';
 import { BlockEditor } from './BlockEditor';
+import { GoogleDocTabsButton } from './GoogleDocTabsButton';
 import { CoverPickerModal } from './CoverPickerModal';
 
 interface StandalonePageViewProps {
   page: StandalonePage;
+  getDocsToken?: () => Promise<string | null>;
   allPages: StandalonePage[];
   isPulling: boolean;
   isSyncing: boolean;
@@ -49,6 +51,7 @@ const PAGE_ICONS = ['📄', '📝', '📌', '💡', '📑', '🧭', '⚡', '🌿
 
 export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
   page,
+  getDocsToken,
   allPages,
   isPulling,
   isSyncing,
@@ -258,6 +261,7 @@ export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
                   <span>Google Doc</span>
                   <ExternalLink className="h-3 w-3 opacity-60" />
                 </a>
+                <GoogleDocTabsButton docId={page.id} getToken={getDocsToken} />
                 <span aria-hidden="true" className="text-neutral-300 dark:text-neutral-700">
                   ·
                 </span>
