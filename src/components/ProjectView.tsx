@@ -728,6 +728,8 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <TaskDatabase
+                key={project.id}
+                projectId={project.id}
                 getDocsToken={getDocsToken}
                 tasks={project.tasks}
                 viewMode={activeTab}

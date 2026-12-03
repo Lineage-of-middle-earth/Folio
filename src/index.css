@@ -318,12 +318,16 @@
 .folio-task-card {
   position: relative;
   padding: .625rem .75rem .75rem;
-  border: 1px solid var(--folio-line);
+  border-width: 1px;
+  border-style: solid;
   border-radius: .625rem;
-  background: var(--folio-panel);
   box-shadow: 0 2px 4px rgb(0 0 0 / 4%);
 }
-.folio-task-card:hover { border-color: var(--lane-accent); }
+.folio-task-card:not([data-tag-color]) {
+  border-color: var(--folio-line);
+  background: var(--folio-panel);
+}
+.folio-task-card:not([data-tag-color]):hover { border-color: var(--lane-accent); }
 .folio-task-title { cursor: pointer; }
 .folio-task-title::after {
   content: '';

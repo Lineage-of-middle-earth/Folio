@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDownToLine,
@@ -38,13 +38,17 @@ import {
   TaskTagColorKey,
   getTaskTagColorTheme,
   loadCustomTagColors,
+  loadProjectTags,
   parseTaskTags,
+  projectTagStorageKey,
   saveCustomTagColor,
+  saveProjectTags,
 } from '../lib/tagColors';
 import { BlockEditor } from './BlockEditor';
 import { GoogleDocTabsButton } from './GoogleDocTabsButton';
 
 interface TaskDatabaseProps {
+  projectId: string;
   tasks: TaskItem[];
   getDocsToken?: () => Promise<string | null>;
   viewMode: 'board' | 'table' | 'list';
@@ -121,6 +125,7 @@ function priorityTextColor(priority: TaskPriority): string {
 }
 
 export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
+  projectId,
   tasks,
   getDocsToken,
   viewMode,
@@ -146,7 +151,13 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'All' | TaskPriority>('All');
-  const [tagFilter, setTagFilter] = useState<string>('All');
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [projectTags, setProjectTags] = useState(() => loadProjectTags(projectId));
+  const [showTagCreator, setShowTagCreator] = useState(false);
+  const [tagName, setTagName] = useState('');
+  const [tagError, setTagError] = useState('');
+  const addTagButton = useRef<HTMLButtonElement>(null);
+  const tagCreatorId = useId();
   const [customTagColors, setCustomTagColors] = useState<Record<string, TaskTagColorKey>>(
     () => loadCustomTagColors()
   );
@@ -183,18 +194,56 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
     }
   }, [requestedTaskId, tasks, onClearRequestedTaskId]);
 
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === projectTagStorageKey(projectId) || event.key === null) {
+        setProjectTags(loadProjectTags(projectId));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [projectId]);
+
   const allTags = useMemo(() => {
     const seen = new Map<string, string>();
-    tasks.forEach((task) => {
-      parseTaskTags(task.tags).forEach((t) => {
-        const key = t.toLowerCase();
-        if (!seen.has(key)) {
-          seen.set(key, t);
-        }
-      });
-    });
-    return Array.from(seen.values());
-  }, [tasks]);
+    for (const tag of [...projectTags, ...tasks.flatMap((task) => parseTaskTags(task.tags))]) {
+      const key = tag.toLowerCase();
+      if (!seen.has(key)) seen.set(key, tag);
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }, [projectTags, tasks]);
+  const selectedTag = allTags.find((tag) => tag.toLowerCase() === tagFilter) ?? null;
+
+  const closeTagCreator = () => {
+    setShowTagCreator(false);
+    setTagName('');
+    setTagError('');
+    addTagButton.current?.focus();
+  };
+
+  const createProjectTag = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = tagName.trim();
+    if (!name) return;
+    if (name.includes(',')) {
+      setTagError('Enter one tag without commas.');
+      return;
+    }
+    const savedTags = loadProjectTags(projectId);
+    if ([...allTags, ...savedTags].some((tag) => tag.toLowerCase() === name.toLowerCase())) {
+      setTagError('This tag already exists in the project.');
+      return;
+    }
+    const nextTags = [...savedTags, name];
+    try {
+      saveProjectTags(projectId, nextTags);
+    } catch {
+      setTagError('Couldn’t save the tag in this browser.');
+      return;
+    }
+    setProjectTags(nextTags);
+    closeTagCreator();
+  };
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -202,9 +251,9 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
       const matchesPriority =
         priorityFilter === 'All' || task.priority === priorityFilter;
       if (!matchesPriority) return false;
-      if (tagFilter !== 'All') {
+      if (selectedTag) {
         const taskTagList = parseTaskTags(task.tags).map((t) => t.toLowerCase());
-        if (!taskTagList.includes(tagFilter.toLowerCase())) return false;
+        if (!taskTagList.includes(selectedTag.toLowerCase())) return false;
       }
       if (!q) return true;
       return (
@@ -214,7 +263,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
         (task.docTitle || '').toLowerCase().includes(q)
       );
     });
-  }, [tasks, searchQuery, priorityFilter, tagFilter]);
+  }, [tasks, searchQuery, priorityFilter, selectedTag]);
 
   const unlinkedDocsCount = useMemo(
     () => tasks.filter((t) => !t.docId).length,
@@ -225,6 +274,9 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
     () => tasks.find((t) => t.id === selectedTaskId) || null,
     [tasks, selectedTaskId]
   );
+
+  const selectedTaskTags = parseTaskTags(selectedTask?.tags);
+  const selectedTaskTagKeys = new Set(selectedTaskTags.map((tag) => tag.toLowerCase()));
 
   // Automatically fetch linked Google Doc content when opening a task whose blocks aren't loaded yet
   useEffect(() => {
@@ -258,7 +310,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
       priority: 'Medium',
       assignee: '',
       dueDate: new Date().toISOString().slice(0, 10),
-      tags: tagFilter !== 'All' ? tagFilter : '',
+      tags: selectedTag ?? '',
       notes: '',
     };
     onTasksChange([...tasks, newTask]);
@@ -398,42 +450,84 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
         </div>
       </div>}
 
-      {/* Interactive Tag Filter Bar (color-coded according to tags) */}
-      {allTags.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setTagFilter('All')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tagFilter === 'All'
+      <div className="space-y-2">
+        <div role="group" aria-label="Project tag filters" className="flex flex-wrap items-center gap-1.5">
+          {allTags.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={selectedTag === null}
+              onClick={() => setTagFilter(null)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${selectedTag === null
                 ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
                 : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200/80 dark:bg-neutral-800/80 dark:text-neutral-300 dark:hover:bg-neutral-700'
-            }`}
-          >
-            All tags
-          </button>
+              }`}
+            >
+              All tags
+            </button>
+          )}
           {allTags.map((tag) => {
             const theme = getTaskTagColorTheme(tag, customTagColors);
-            const isActive = tagFilter.toLowerCase() === tag.toLowerCase();
+            const isActive = selectedTag === tag;
             return (
               <button
                 key={tag}
                 type="button"
-                onClick={() =>
-                  setTagFilter((curr) =>
-                    curr.toLowerCase() === tag.toLowerCase() ? 'All' : tag
-                  )
-                }
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  isActive ? theme.filterActiveClass : theme.filterInactiveClass
+                aria-pressed={isActive}
+                onClick={() => setTagFilter(isActive ? null : tag.toLowerCase())}
+                className={`max-w-full wrap-anywhere rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${isActive
+                  ? theme.filterActiveClass
+                  : theme.filterInactiveClass
                 }`}
               >
                 {tag}
               </button>
             );
           })}
+          <button
+            ref={addTagButton}
+            type="button"
+            aria-label="Add project tag"
+            aria-expanded={showTagCreator}
+            aria-controls={showTagCreator ? tagCreatorId : undefined}
+            title="Add project tag"
+            onClick={() => showTagCreator ? closeTagCreator() : setShowTagCreator(true)}
+            className="grid min-h-7 min-w-7 place-items-center rounded-md border border-dashed border-neutral-300 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-neutral-800"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+          </button>
         </div>
-      )}
+        {showTagCreator && (
+          <form
+            id={tagCreatorId}
+            onSubmit={createProjectTag}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') closeTagCreator();
+            }}
+            className="flex max-w-sm flex-wrap items-center gap-2 rounded-lg border border-neutral-200 p-2 dark:border-neutral-700"
+          >
+            <input
+              autoFocus
+              aria-label="New tag name"
+              aria-invalid={Boolean(tagError)}
+              aria-describedby={tagError ? `${tagCreatorId}-error` : undefined}
+              value={tagName}
+              onChange={(event) => {
+                setTagName(event.target.value);
+                setTagError('');
+              }}
+              placeholder="Tag name"
+              className="min-w-0 flex-1 rounded-md bg-neutral-50 px-2 py-1.5 text-xs dark:bg-neutral-800"
+            />
+            <button type="submit" disabled={!tagName.trim()} className="folio-primary rounded-md px-2.5 py-1.5 text-xs font-medium disabled:opacity-50">
+              Add tag
+            </button>
+            <button type="button" onClick={closeTagCreator} className="px-1 text-xs text-neutral-600 hover:underline dark:text-neutral-300">
+              Cancel
+            </button>
+            {tagError && <p id={`${tagCreatorId}-error`} role="alert" className="basis-full text-xs text-red-700 dark:text-red-400">{tagError}</p>}
+          </form>
+        )}
+      </div>
 
       {/* Empty State */}
       {tasks.length === 0 ? (
@@ -495,6 +589,9 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                       {colTasks.map((task) => {
                         const title = task.title || 'Untitled task';
                         const taskTags = parseTaskTags(task.tags);
+                        const primaryTagTheme = taskTags.length
+                          ? getTaskTagColorTheme(taskTags[0], customTagColors)
+                          : null;
                         const isOverdue = Boolean(task.dueDate) && task.dueDate < todayIso && task.status !== 'Done';
                         const isDone = task.status === 'Done';
 
@@ -518,8 +615,15 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                 setDraggedTaskId(null);
                                 setDragOverColumn(null);
                               }}
-                              className="folio-task-card"
+                              data-tag-color={primaryTagTheme?.key}
+                              className={`folio-task-card ${primaryTagTheme?.cardSurfaceClass ?? ''}`}
                             >
+                              {primaryTagTheme && (
+                                <span
+                                  aria-hidden="true"
+                                  className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] rounded-t-[.625rem] ${primaryTagTheme.cardTopBarClass}`}
+                                />
+                              )}
                               <div className="flex items-start gap-1.5">
                                 <button
                                   type="button"
@@ -559,8 +663,8 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                     <button
                                       key={`${tag}-${index}`}
                                       type="button"
-                                      aria-pressed={tagFilter.toLowerCase() === tag.toLowerCase()}
-                                      onClick={() => setTagFilter((current) => current.toLowerCase() === tag.toLowerCase() ? 'All' : tag)}
+                                      aria-pressed={tagFilter === tag.toLowerCase()}
+                                      onClick={() => setTagFilter((current) => current === tag.toLowerCase() ? null : tag.toLowerCase())}
                                       className={`relative z-10 max-w-full truncate rounded-sm hover:underline ${getTaskTagColorTheme(tag, customTagColors).textClass}`}
                                     >
                                       {tag}
@@ -1151,21 +1255,22 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                         <input
                           type="text"
                           value={selectedTask.tags}
-                          placeholder="Design, Engineering, Launch..."
+                          aria-label="Task tags"
+                          placeholder="Add tags, separated by commas"
                           onChange={(e) =>
                             updateTask(selectedTask.id, { tags: e.target.value })
                           }
                           className="w-full rounded-md bg-transparent px-2 py-1 text-neutral-900 outline-none hover:bg-neutral-100 focus:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800 dark:focus:bg-neutral-800"
                         />
 
-                        {/* Active tags with custom color picker + quick tag presets */}
+                        {/* Applied tags and other tags available in this project */}
                         <div className="flex flex-wrap items-center gap-1.5 px-2">
-                          {parseTaskTags(selectedTask.tags).map((tag) => {
+                          {selectedTaskTags.map((tag, index) => {
                             const theme = getTaskTagColorTheme(tag, customTagColors);
                             const isEditingColor =
                               editingColorForTag?.toLowerCase() === tag.toLowerCase();
                             return (
-                              <div key={tag} className="relative inline-flex items-center">
+                              <div key={`${tag}-${index}`} className="relative inline-flex items-center">
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1209,29 +1314,21 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                             );
                           })}
 
-                          {/* Quick preset tags to add with one click */}
-                          {['Design', 'Engineering', 'Launch', 'Research', 'Product', 'Bug']
-                            .filter(
-                              (preset) =>
-                                !parseTaskTags(selectedTask.tags)
-                                  .map((t) => t.toLowerCase())
-                                  .includes(preset.toLowerCase())
-                            )
-                            .slice(0, 4)
-                            .map((preset) => (
+                          {allTags
+                            .filter((tag) => !selectedTaskTagKeys.has(tag.toLowerCase()))
+                            .map((tag) => (
                               <button
-                                key={preset}
+                                key={tag}
                                 type="button"
-                                onClick={() => {
-                                  const existing = parseTaskTags(selectedTask.tags);
+                                onClick={() =>
                                   updateTask(selectedTask.id, {
-                                    tags: [...existing, preset].join(', '),
-                                  });
-                                }}
-                                className="rounded-md border border-dashed border-neutral-200 px-1.5 py-0.5 text-[11px] text-neutral-400 transition-colors hover:border-neutral-300 hover:text-neutral-700 dark:border-neutral-700 dark:hover:border-neutral-600 dark:hover:text-neutral-200"
-                                title={`Add "${preset}" tag`}
+                                    tags: [...selectedTaskTags, tag].join(', '),
+                                  })
+                                }
+                                className={`max-w-full wrap-anywhere rounded-md px-1.5 py-0.5 text-[11px] font-medium ${getTaskTagColorTheme(tag, customTagColors).filterInactiveClass}`}
+                                aria-label={`Add ${tag} tag to task`}
                               >
-                                + {preset}
+                                + {tag}
                               </button>
                             ))}
                         </div>

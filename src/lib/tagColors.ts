@@ -156,6 +156,23 @@ export function saveCustomTagColor(tag: string, colorKey: TaskTagColorKey): Reco
   return next;
 }
 
+export function projectTagStorageKey(projectId: string): string {
+  return `folio_project_tags_v1_${projectId}`;
+}
+
+export function loadProjectTags(projectId: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(projectTagStorageKey(projectId)) || '[]');
+    return Array.isArray(saved) ? saved.filter((tag): tag is string => typeof tag === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveProjectTags(projectId: string, tags: string[]): void {
+  localStorage.setItem(projectTagStorageKey(projectId), JSON.stringify(tags));
+}
+
 export function parseTaskTags(tagsRaw: string | undefined | null): string[] {
   if (!tagsRaw) return [];
   return tagsRaw
