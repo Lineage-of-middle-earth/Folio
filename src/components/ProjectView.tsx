@@ -37,6 +37,7 @@ import { DriveFilesPanel } from './DriveFilesPanel';
 
 interface ProjectViewProps {
   project: ProjectWorkspace;
+  isGuestMode: boolean;
   activeTab: ProjectTabView;
   isPulling: boolean;
   isSyncing: boolean;
@@ -100,6 +101,7 @@ const QUICK_ICONS = ['📋', '📐', '🗂️', '🧭', '📦', '⚡', '🌿', '
 
 export const ProjectView: React.FC<ProjectViewProps> = ({
   project,
+  isGuestMode,
   activeTab,
   isPulling,
   isSyncing,
@@ -154,8 +156,6 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
   const [openCreatorSignal, setOpenCreatorSignal] = useState(0);
   const [showProjectMenu, setShowProjectMenu] = useState(false);
   const [lastTaskViewMode, setLastTaskViewMode] = useState<'board' | 'table' | 'list'>('board');
-  const [inlineTaskViewMode, setInlineTaskViewMode] = useState<'board' | 'table' | 'list'>('board');
-
   const isTasksTab =
     activeTab === 'board' || activeTab === 'table' || activeTab === 'list';
 
@@ -168,7 +168,6 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
     project.dirtyTasks ||
     project.tasks.some((t) => Boolean(t.dirtyTaskDoc)) ||
     project.extraDocs.some((d) => Boolean(d.dirty));
-  const doneCount = project.tasks.filter((t) => t.status === 'Done').length;
 
   return (
     <div className="min-h-full pb-20">
@@ -308,8 +307,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
           />
         </div>
 
-        {/* Compact Single-Line Workspace Metadata Strip (Zero-Pill Discipline) */}
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
+        {!isGuestMode && <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
           {project.driveFolderUrl && (
             <>
               <a
@@ -352,10 +350,6 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               <span aria-hidden="true" className="text-neutral-300 dark:text-neutral-700">·</span>
             </>
           )}
-          <span className="tabular-nums">
-            {doneCount}/{project.tasks.length} tasks
-          </span>
-          <span aria-hidden="true" className="text-neutral-300 dark:text-neutral-700">·</span>
           {isSyncing ? (
             <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
               <RefreshCw className="h-3 w-3 animate-spin" />
@@ -371,7 +365,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               <span>Synced</span>
             </span>
           )}
-        </div>
+        </div>}
 
         {/* View Switcher & Minimal Action Bar */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200/80 pb-3 dark:border-neutral-800">
@@ -430,7 +424,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               <span>New Doc</span>
             </motion.button>
 
-            <motion.button
+            {!isGuestMode && <motion.button
               type="button"
               whileTap={{ scale: 0.96 }}
               onClick={onPullFromWorkspace}
@@ -444,9 +438,9 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
               ) : (
                 <ArrowDownToLine className="h-3.5 w-3.5" />
               )}
-            </motion.button>
+            </motion.button>}
 
-            {!autoSyncEnabled && hasPendingChanges && (
+            {!isGuestMode && !autoSyncEnabled && hasPendingChanges && (
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
@@ -648,7 +642,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
                   return (
                     <div className="border-t border-neutral-200 pt-5 dark:border-neutral-800">
                       <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                        Sub-Pages inside Brief ({briefSubPages.length})
+                        Subpages
                       </h3>
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         {briefSubPages.map((sub) => (
@@ -664,9 +658,6 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
                                 {sub.title}
                               </span>
                             </div>
-                            <span className="text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 shrink-0">
-                              Open →
-                            </span>
                           </button>
                         ))}
                       </div>
@@ -674,47 +665,6 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
                   );
                 })()}
 
-              {/* Inline Notion Database Embed inside Page */}
-              <div className="border-t border-neutral-200 pt-6 dark:border-neutral-800">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-display text-base font-semibold text-neutral-900 dark:text-neutral-100">
-                    Tasks
-                  </h2>
-                </div>
-                <TaskDatabase
-                  tasks={project.tasks}
-                  viewMode={inlineTaskViewMode}
-                  onViewModeChange={(mode) => setInlineTaskViewMode(mode)}
-                  onTasksChange={onTasksChange}
-                  onTaskDocBlocksChange={onTaskDocBlocksChange}
-                  onCreateTaskDoc={onCreateTaskDoc}
-                  onCreateMissingTaskDocs={onCreateMissingTaskDocs}
-                  onLinkExistingTaskDoc={onLinkExistingTaskDoc}
-                  onLoadTaskDoc={onLoadTaskDoc}
-                  onPullTaskDoc={onPullTaskDoc}
-                  onPushTaskDoc={onPushTaskDoc}
-                  loadingTaskDocIds={loadingTaskDocIds}
-                  syncingTaskDocIds={syncingTaskDocIds}
-                  autoSyncEnabled={autoSyncEnabled}
-                  sheetTitle={project.sheetTitle}
-                  sheetUrl={project.sheetUrl}
-                  requestedTaskId={requestedTaskId}
-                  onClearRequestedTaskId={onClearRequestedTaskId}
-                  extraDocs={project.extraDocs}
-                  onCreateSubPage={(parentDocId, parentTitle, title, replaceBlockId) => {
-                    const parentTask = project.tasks.find((t) => t.docId === parentDocId);
-                    if (!parentTask) return;
-                    onCreateSubPage(
-                      { kind: 'task', taskId: parentTask.id },
-                      parentDocId,
-                      parentTitle,
-                      title,
-                      replaceBlockId
-                    );
-                  }}
-                  onOpenSubPage={onOpenSubPage}
-                />
-              </div>
             </motion.div>
           )}
 

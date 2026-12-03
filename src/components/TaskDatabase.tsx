@@ -293,7 +293,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
   return (
     <div className="space-y-4">
       {/* Database Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {tasks.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           {/* View Mode Switcher */}
           <div className="flex items-center gap-0.5 rounded-lg bg-neutral-100/90 p-0.5 dark:bg-neutral-800/80">
@@ -380,7 +380,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
             <span>New Task</span>
           </button>
         </div>
-      </div>
+      </div>}
 
       {/* Interactive Tag Filter Bar (color-coded according to tags) */}
       {allTags.length > 0 && (
@@ -424,18 +424,15 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 bg-[#F8F8F7] px-6 py-14 text-center dark:border-neutral-800 dark:bg-[#20201E]">
           <ListChecks className="h-8 w-8 text-neutral-400" />
           <h3 className="mt-3 font-display text-base font-semibold text-neutral-900 dark:text-neutral-100">
-            No tasks in this database yet
+            No tasks yet
           </h3>
-          <p className="mt-1 max-w-sm text-xs text-neutral-500 dark:text-neutral-400">
-            Add your first task to manage it on this Notion-style board, open its full-screen Google Doc page, and keep its link synced in Google Sheets.
-          </p>
           <button
             type="button"
             onClick={() => createTask('Backlog')}
             className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-blue-600 dark:hover:bg-blue-500"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Create First Task</span>
+            <span>Add a task</span>
           </button>
         </div>
       ) : viewMode === 'board' ? (

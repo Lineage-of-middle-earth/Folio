@@ -609,14 +609,6 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
   return (
     <div className="space-y-1">
-      {/* Subtle Notion Shortcut Hint Bar */}
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400 dark:text-neutral-500">
-        <span>
-          Type <kbd className="rounded bg-neutral-100 px-1 py-0.5 font-mono text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">/</kbd> for commands, or Markdown shortcuts:{' '}
-          <code className="font-mono">#</code> H1 · <code className="font-mono">##</code> H2 · <code className="font-mono">[]</code> To-do · <code className="font-mono">-</code> List · <code className="font-mono">&gt;</code> Quote
-        </span>
-      </div>
-
       {/* Notion Block Canvas */}
       <div className="space-y-0.5">
         {blocks.map((block, index) => {

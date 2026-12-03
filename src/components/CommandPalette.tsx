@@ -1,27 +1,31 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import React, { useEffect, useMemo, useRef, useId, useState } from 'react';
 import { BookOpen, Calendar, Files, FileText, Kanban, LayoutGrid, RefreshCw, Search, HardDrive } from 'lucide-react';
 import {
   ObsidianQuickSearchNote,
   ProjectTabView,
   ProjectWorkspace,
   WorkspaceArea,
+  StandalonePage,
 } from '../types/workspace';
 
 interface CommandPaletteProps {
   isOpen: boolean;
   projects: ProjectWorkspace[];
+  pages: StandalonePage[];
+  onSelectPage: (id: string) => void;
   obsidianNotes?: ObsidianQuickSearchNote[];
   obsidianVaultName?: string | null;
   onClose: () => void;
   onSelectArea: (area: WorkspaceArea) => void;
-  onSelectProject: (projectId: string, tab: ProjectTabView) => void;
+  onSelectProject: (projectId: string, tab: ProjectTabView, itemId?: string) => void;
   onSelectObsidianNote?: (path: string) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
   projects,
+  pages,
+  onSelectPage,
   obsidianNotes = [],
   obsidianVaultName = null,
   onClose,
@@ -31,8 +35,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 }) => {
   const [query, setQuery] = useState('');
 
+  const [highlight, setHighlight] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const resultsId = useId();
+
   useEffect(() => {
-    if (!isOpen) setQuery('');
+    if (isOpen) {
+      dialog.current?.showModal();
+    } else {
+      dialog.current?.close();
+      setQuery('');
+      setHighlight(0);
+    }
   }, [isOpen]);
 
   const items = useMemo(() => {
@@ -83,6 +97,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     ];
 
+    for (const page of pages) {
+      entries.push({
+        id: `page-${page.id}`,
+        label: page.title,
+        subtitle: 'Workspace page',
+        icon: <FileText className="h-4 w-4 text-blue-500" />,
+        action: () => onSelectPage(page.id),
+      });
+    }
+
     for (const note of obsidianNotes) {
       const tagSuffix = note.tags.length > 0 ? ` · ${note.tags.slice(0, 3).map((t) => `#${t}`).join(' ')}` : '';
       entries.push({
@@ -121,7 +145,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           label: extraDoc.title,
           subtitle: `${project.title} · Document Page`,
           icon: <FileText className="h-3.5 w-3.5 text-neutral-400" />,
-          action: () => onSelectProject(project.id, 'docs'),
+          action: () => onSelectProject(project.id, 'docs', extraDoc.id),
         });
       }
       entries.push({
@@ -137,7 +161,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           label: task.title,
           subtitle: `${project.title} · ${task.status} · ${task.priority}`,
           icon: <Kanban className="h-3.5 w-3.5 text-neutral-400" />,
-          action: () => onSelectProject(project.id, 'board'),
+          action: () => onSelectProject(project.id, 'board', task.id),
         });
       }
     }
@@ -152,6 +176,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       .slice(0, 16);
   }, [
     query,
+    pages,
+    onSelectPage,
     projects,
     obsidianNotes,
     obsidianVaultName,
@@ -160,81 +186,63 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectObsidianNote,
   ]);
 
+  const activeIndex = Math.min(highlight, items.length - 1);
+  const choose = (index: number) => {
+    if (items[index]) {
+      items[index].action();
+      onClose();
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && activeIndex >= 0) {
+      document.getElementById(`${resultsId}-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, isOpen, resultsId]);
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="command-palette-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.15 }}
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 pt-20 p-4 backdrop-blur-[2px]"
-          onClick={onClose}
-        >
-          <motion.div
-            key="command-palette-panel"
-            initial={{ opacity: 0, scale: 0.97, y: -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: -6 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-lg overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-[#20201E]"
-            onClick={(e) => e.stopPropagation()}
-          >
-        <div className="flex items-center gap-2.5 border-b border-neutral-200 px-4 py-3 dark:border-neutral-800">
-          <Search className="h-4 w-4 text-neutral-400" />
-          <input
-            type="text"
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') onClose();
-              if (e.key === 'Enter' && items.length > 0) {
-                items[0].action();
-                onClose();
+    <dialog ref={dialog} aria-label="Search workspace"
+      className="folio-search-dialog rounded-xl border border-neutral-200 bg-white text-neutral-900 shadow-2xl dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-100"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === dialog.current) onClose(); }}>
+      <div>
+        <div className="flex items-center gap-3 border-b border-neutral-200 px-4 py-3 dark:border-neutral-700">
+          <Search className="h-4 w-4 shrink-0 text-neutral-500" />
+          <input autoFocus role="combobox" aria-autocomplete="list" aria-expanded={isOpen}
+            aria-controls={resultsId} aria-label="Search workspace"
+            aria-activedescendant={activeIndex >= 0 ? `${resultsId}-${activeIndex}` : undefined}
+            placeholder="Find a page, project, task or note…" value={query}
+            onChange={(event) => { setQuery(event.target.value); setHighlight(0); }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || !items.length) return;
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                setHighlight((activeIndex + step + items.length) % items.length);
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                choose(activeIndex);
               }
             }}
-            placeholder="Jump to project, task, Obsidian note, or view..."
-            className="w-full bg-transparent text-sm text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
-          />
-          <kbd className="rounded border border-neutral-200 px-1.5 py-0.5 font-mono text-[10px] text-neutral-400 dark:border-neutral-700">
-            ESC
-          </kbd>
+            className="min-w-0 flex-1 bg-transparent py-1 text-sm outline-none" />
+          <button type="button" aria-label="Close search" onClick={onClose} className="rounded border border-neutral-300 px-2 py-1 text-xs dark:border-neutral-600">Esc</button>
         </div>
-
-        <div className="max-h-80 overflow-y-auto p-1.5">
-          {items.length === 0 ? (
-            <div className="py-8 text-center text-xs text-neutral-500">
-              No matching pages or tasks found.
+        <div role="listbox" aria-label="Search results" id={resultsId} className="max-h-[min(50dvh,24rem)] overflow-y-auto p-2">
+          {items.map((item, i) => (
+            <div role="option" key={item.id} id={`${resultsId}-${i}`} aria-selected={i === activeIndex}
+              onMouseMove={() => setHighlight(i)} onClick={() => choose(i)}
+              className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 aria-selected:bg-neutral-100 dark:aria-selected:bg-neutral-800">
+              {item.icon}
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium">{item.label}</div>
+                <div className="truncate text-xs text-neutral-500 dark:text-neutral-400">{item.subtitle}</div>
+              </div>
             </div>
-          ) : (
-            items.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  item.action();
-                  onClose();
-                }}
-                className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-800"
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  {item.icon}
-                  <span className="truncate text-sm text-neutral-900 dark:text-neutral-100">
-                    {item.label}
-                  </span>
-                </span>
-                <span className="shrink-0 text-[11px] text-neutral-500 dark:text-neutral-400">
-                  {item.subtitle}
-                </span>
-              </button>
-            ))
-          )}
+          ))}
         </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        {items.length === 0 && <p role="status" className="px-4 pb-6 text-sm text-neutral-500">No matches. Try a different name or keyword.</p>}
+        <div className="border-t border-neutral-200 px-4 py-2 text-xs text-neutral-500 dark:border-neutral-700">↑ ↓ to navigate · Enter to open</div>
+      </div>
+    </dialog>
   );
 };

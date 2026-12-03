@@ -220,7 +220,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
   const [dragOverColumn, setDragOverColumn] = useState<TaskStatus | null>(null);
 
   const switcherId = useId();
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = todayKey;
 
   useEffect(() => {
     const onTagColorsUpdated = () => {
@@ -313,17 +313,15 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
       <div className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#20201E]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={onOpenDailyPlanner}
-              className="inline-flex items-center gap-2 font-display text-sm font-semibold text-neutral-900 hover:underline dark:text-neutral-100"
+            <h2
+              className="inline-flex items-center gap-2 font-display text-sm font-semibold text-neutral-900 dark:text-neutral-100"
             >
               <CalendarDays className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <span>Today&apos;s Daily Tasks</span>
-            </button>
-            <span className="font-mono text-xs tabular-nums text-neutral-400">
+              <span>Today’s tasks</span>
+            </h2>
+            {todayDailyTasks.length > 0 && <span className="font-mono text-xs tabular-nums text-neutral-400">
               {completedDailyCount}/{todayDailyTasks.length}
-            </span>
+            </span>}
             {todayDailyTasks.some((t) => !t.completed) && (
               <button
                 type="button"
@@ -331,7 +329,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
                 className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-[#F8F8F7] px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-[#191918] dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
                 title={`Move all uncompleted tasks to tomorrow (${getNextDateKey(todayKey)})`}
               >
-                <span>Move uncompleted to next day</span>
+                <span>Move unfinished to tomorrow</span>
                 <ArrowRight className="h-3 w-3" />
               </button>
             )}
@@ -341,7 +339,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
             onClick={onOpenDailyPlanner}
             className="inline-flex items-center gap-1 text-xs font-medium text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
           >
-            <span>Open Daily Planner</span>
+            <span>Daily planner</span>
             <ArrowRight className="h-3 w-3" />
           </button>
         </div>
@@ -355,13 +353,15 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
             type="text"
             value={newDailyTaskTitle}
             onChange={(e) => setNewDailyTaskTitle(e.target.value)}
-            placeholder="Add a daily task for today (unfinished tasks roll over to the next day)..."
+            aria-label="Daily task title"
+            placeholder="What needs doing today?"
             className="min-w-[180px] flex-1 bg-transparent text-xs text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
           />
           <input
             type="text"
             value={newDailyTaskTag}
             onChange={(e) => setNewDailyTaskTag(e.target.value)}
+            aria-label="Daily task tag"
             placeholder="Tag"
             className="w-24 rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-700 outline-none dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-300"
           />
@@ -376,11 +376,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
         </form>
 
         {/* Daily Task Rows */}
-        {todayDailyTasks.length === 0 ? (
-          <p className="py-1 text-xs text-neutral-400">
-            No daily tasks for today yet. Uncompleted tasks from past days automatically roll over here.
-          </p>
-        ) : (
+        {todayDailyTasks.length > 0 && (
           <div className="divide-y divide-neutral-100 dark:divide-neutral-800/70">
             {todayDailyTasks.map((dTask) => {
               const tagTheme = getTaskTagColorTheme(dTask.tag, customTagColors);
@@ -457,7 +453,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            {allEntries.length > 0 && <div className="flex flex-wrap items-center gap-2">
               {/* List / Board Switcher */}
               <div className="flex items-center gap-0.5 rounded-lg bg-neutral-100/90 p-0.5 dark:bg-neutral-800/80">
                 {(
@@ -469,6 +465,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
                   <button
                     key={mode.id}
                     type="button"
+                    aria-pressed={viewMode === mode.id}
                     onClick={() => setViewMode(mode.id)}
                     className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       viewMode === mode.id
@@ -498,6 +495,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
                     <button
                       key={st}
                       type="button"
+                      aria-pressed={statusFilter === st}
                       onClick={() => setStatusFilter(st)}
                       className={`rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         statusFilter === st
@@ -539,61 +537,12 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search tasks..."
+                  aria-label="Search project tasks"
+                  placeholder="Search tasks…"
                   className="w-36 rounded-lg border border-neutral-200/90 bg-white py-1.5 pl-8 pr-2.5 text-xs text-neutral-800 outline-none transition-colors focus:border-neutral-400 dark:border-neutral-800 dark:bg-[#20201E] dark:text-neutral-200"
                 />
               </div>
-            </div>
-          </div>
-
-          {/* Interactive Project Filter Bar */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setProjectFilter('All')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                projectFilter === 'All'
-                  ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
-                  : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200/80 dark:bg-neutral-800/80 dark:text-neutral-300 dark:hover:bg-neutral-700'
-              }`}
-            >
-              All projects
-            </button>
-            {projects.map((p) => {
-              const isActive = projectFilter === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setProjectFilter((curr) => {
-                      const next = curr === p.id ? 'All' : p.id;
-                      if (next !== 'All') {
-                        setQuickProjectId(next);
-                      }
-                      return next;
-                    });
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
-                      : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/80 dark:bg-neutral-800/80 dark:text-neutral-300 dark:hover:bg-neutral-700'
-                  }`}
-                >
-                  <span>{p.icon}</span>
-                  <span className="max-w-[150px] truncate">{p.title}</span>
-                  <span
-                    className={`font-mono text-[11px] tabular-nums ${
-                      isActive
-                        ? 'text-neutral-300 dark:text-neutral-600'
-                        : 'text-neutral-400 dark:text-neutral-500'
-                    }`}
-                  >
-                    {p.tasks.length}
-                  </span>
-                </button>
-              );
-            })}
+            </div>}
           </div>
 
           {/* Interactive Tag Filter Bar */}
@@ -642,7 +591,8 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
               type="text"
               value={quickTitle}
               onChange={(e) => setQuickTitle(e.target.value)}
-              placeholder="Add a project task directly from Home..."
+              aria-label="Project task title"
+              placeholder="Add a project task…"
               className="min-w-[180px] flex-1 bg-transparent px-2.5 py-1 text-xs text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
             />
             {projects.length > 1 && projectFilter === 'All' && (
@@ -663,7 +613,8 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
               type="text"
               value={quickTag}
               onChange={(e) => setQuickTag(e.target.value)}
-              placeholder="Tag (e.g. Design)"
+              aria-label="Project task tag"
+              placeholder="Tag (optional)"
               className="w-28 rounded-lg border border-neutral-200 bg-[#F8F8F7] px-2 py-1 text-xs text-neutral-700 outline-none placeholder:text-neutral-400 dark:border-neutral-700 dark:bg-[#191918] dark:text-neutral-300"
             />
             <select
@@ -688,13 +639,11 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
           </form>
 
           {/* Main Content: LIST or BOARD */}
-          {viewMode === 'list' ? (
+          {allEntries.length === 0 ? null : viewMode === 'list' ? (
             filteredEntries.length === 0 ? (
               <div className="flex items-center justify-between rounded-xl border border-dashed border-neutral-300 bg-[#F8F8F7] px-5 py-4 text-xs text-neutral-500 dark:border-neutral-800 dark:bg-[#20201E] dark:text-neutral-400">
                 <span>
-                  {allEntries.length === 0
-                    ? 'No tasks across your projects yet. Add one above to get started.'
-                    : 'No tasks match the current filter.'}
+                  No tasks match the current filters.
                 </span>
                 {(statusFilter !== 'All' ||
                   projectFilter !== 'All' ||
@@ -731,7 +680,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           onOpenProjectTask(project.id, task.id);
                         }
@@ -945,7 +894,7 @@ export const HomeTasksSection: React.FC<HomeTasksSectionProps> = ({
                                 role="button"
                                 tabIndex={0}
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
+                                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                                     e.preventDefault();
                                     onOpenProjectTask(project.id, task.id);
                                   }

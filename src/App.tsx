@@ -248,7 +248,20 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [darkMode, setDarkMode] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [compactLayout, setCompactLayout] = useState(() => window.matchMedia('(max-width: 767px)').matches);
+  const [sidebarOpen, setSidebarOpen] = useState(!compactLayout);
+  const closeCompactSidebar = () => {
+    if (compactLayout) setSidebarOpen(false);
+  };
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 767px)');
+    const resize = () => {
+      setCompactLayout(media.matches);
+      setSidebarOpen(!media.matches);
+    };
+    media.addEventListener('change', resize);
+    return () => media.removeEventListener('change', resize);
+  }, []);
   const [fullWidthCanvas, setFullWidthCanvas] = useState<boolean>(() => {
     try {
       return localStorage.getItem('folio_canvas_full_width') === 'true';
@@ -3371,11 +3384,6 @@ export default function App() {
     );
   }
 
-  const totalTasks = projects.reduce((sum, p) => sum + p.tasks.length, 0);
-  const completedTasks = projects.reduce(
-    (sum, p) => sum + p.tasks.filter((t) => t.status === 'Done').length,
-    0
-  );
   const unsyncedProjects = projects.filter((p) => hasProjectDirty(p)).length;
 
   const viewKey =
@@ -3390,6 +3398,10 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
     <div className="flex h-screen overflow-hidden bg-white text-[#191918] dark:bg-[#191918] dark:text-[#EDEDEC]">
+      {compactLayout && sidebarOpen && (
+        <button type="button" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-black/35" />
+      )}
       <NotionSidebar
         user={user}
         isGuestMode={isGuestMode}
@@ -3406,24 +3418,28 @@ export default function App() {
         darkMode={darkMode}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleDark={() => setDarkMode((d) => !d)}
-        onOpenCommandPalette={() => setCommandOpen(true)}
-        onSelectArea={(area) => setActiveArea(area)}
+        onOpenCommandPalette={() => { closeCompactSidebar(); setCommandOpen(true); }}
+        onSelectArea={(area) => { closeCompactSidebar(); setActiveArea(area); }}
         onSelectProject={(projectId, tab = 'page') => {
+          closeCompactSidebar();
           setActiveProjectId(projectId);
           setActiveArea('project');
           setActiveTab(tab);
           setSelectedExtraDocId(null);
         }}
         onSelectFolderGroup={(groupId) => {
+          closeCompactSidebar();
           setActiveGroupId(groupId);
           setActiveArea('folder-group');
         }}
         onSelectStandalonePage={(pageId) => {
+          closeCompactSidebar();
           setSidePeekPageId(null);
           setActiveStandalonePageId(pageId);
           setActiveArea('standalone-page');
         }}
         onOpenStandalonePageInSidePeek={(pageId) => {
+          closeCompactSidebar();
           setSidePeekPageId(pageId);
         }}
         onCreateProject={(defaultGroupId = null) => {
@@ -3464,9 +3480,9 @@ export default function App() {
         obsidianDirtyCount={obsidianVault.dirtyNotesCount}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div inert={compactLayout && sidebarOpen} className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Breadcrumb & Primary Action Header */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-neutral-200 px-4 dark:border-neutral-800 lg:px-6">
+        <header className="folio-topbar flex h-12 shrink-0 items-center justify-between gap-4 border-b border-neutral-200 px-4 dark:border-neutral-800 lg:px-6">
           <div className="flex min-w-0 items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
             <AnimatePresence initial={false}>
               {!sidebarOpen && (
@@ -3671,7 +3687,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setNewProjectOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                className="folio-primary inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>New Project</span>
@@ -3751,11 +3767,13 @@ export default function App() {
                   : 'mx-auto max-w-[1100px] space-y-8 px-6 py-8 lg:px-10 transition-all duration-200'
               }
             >
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <h1 className="font-display text-2xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 sm:text-3xl">
-                  Overview
-                </h1>
-                <div className="flex flex-wrap items-center gap-2">
+              <section className="folio-home-banner">
+                <div className="folio-banner-art" aria-hidden="true" />
+                <div className="relative z-10">
+                  <p className="mb-2 text-sm font-medium text-neutral-600 dark:text-neutral-300">{new Intl.DateTimeFormat(undefined, {weekday: 'long', month: 'long', day: 'numeric'}).format(new Date())}</p>
+                  <h1 className="folio-editorial-title">Workspace overview</h1>
+                </div>
+                <div className="relative z-10 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -3802,54 +3820,14 @@ export default function App() {
                     </a>
                   )}
                 </div>
-              </div>
+              </section>
 
-              {/* Quiet Inline Hairline Metric Strip */}
-              <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-y border-neutral-200/80 py-4 dark:border-neutral-800">
-                <div className="flex items-baseline gap-2">
-                  <span className="font-display text-2xl font-semibold tabular-nums text-neutral-900 dark:text-neutral-50">
-                    {projects.length}
-                  </span>
-                  <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                    Projects
-                  </span>
-                </div>
-                <span aria-hidden="true" className="hidden h-4 w-px bg-neutral-200 dark:bg-neutral-800 sm:block" />
-                <div className="flex items-baseline gap-2">
-                  <span className="font-display text-2xl font-semibold tabular-nums text-neutral-900 dark:text-neutral-50">
-                    {totalTasks}
-                  </span>
-                  <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                    Tasks
-                  </span>
-                </div>
-                <span aria-hidden="true" className="hidden h-4 w-px bg-neutral-200 dark:bg-neutral-800 sm:block" />
-                <div className="flex items-baseline gap-2">
-                  <span className="font-display text-2xl font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {completedTasks}
-                  </span>
-                  <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                    Done
-                  </span>
-                </div>
-                {unsyncedProjects > 0 && (
-                  <>
-                    <span aria-hidden="true" className="hidden h-4 w-px bg-neutral-200 dark:bg-neutral-800 sm:block" />
-                    <button
-                      type="button"
-                      onClick={() => setActiveArea('sync-hub')}
-                      className="flex items-baseline gap-2 text-left hover:opacity-80"
-                    >
-                      <span className="font-display text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                        {unsyncedProjects}
-                      </span>
-                      <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                        Unsynced
-                      </span>
-                    </button>
-                  </>
-                )}
-              </div>
+              {!isGuestMode && unsyncedProjects > 0 && (
+                <button type="button" onClick={() => setActiveArea('sync-hub')}
+                  className="text-sm font-medium text-amber-700 hover:underline dark:text-amber-400">
+                  Review unsynced changes ({unsyncedProjects})
+                </button>
+              )}
 
               {/* Tasks Section on Home Dashboard */}
               <HomeTasksSection
@@ -3964,9 +3942,6 @@ export default function App() {
                   <h2 className="mt-3 font-display text-base font-semibold text-neutral-900 dark:text-neutral-100">
                     No projects yet
                   </h2>
-                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                    Start a new project or import an existing Drive folder.
-                  </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
@@ -4342,9 +4317,6 @@ export default function App() {
                             <div className="truncate font-display text-sm font-semibold text-neutral-900 group-hover:underline dark:text-neutral-100">
                               {pg.title}
                             </div>
-                            <div className="text-[11px] text-neutral-400">
-                              {pg.blocks.length} block{pg.blocks.length === 1 ? '' : 's'}
-                            </div>
                           </div>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
@@ -4607,6 +4579,7 @@ export default function App() {
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
             >
               <ProjectView
+                isGuestMode={isGuestMode}
                 project={activeProject}
                 activeTab={activeTab}
                 isPulling={isPullingId === activeProject.id}
@@ -4762,11 +4735,15 @@ export default function App() {
       <CommandPalette
         isOpen={commandOpen}
         projects={projects}
+        pages={standalonePages}
+        onSelectPage={(id) => { setSidePeekPageId(null); setActiveStandalonePageId(id); setActiveArea('standalone-page'); }}
         obsidianNotes={obsidianVault.quickSearchNotes}
         obsidianVaultName={obsidianVault.vaultName}
         onClose={() => setCommandOpen(false)}
         onSelectArea={(area) => setActiveArea(area)}
-        onSelectProject={(projectId, tab) => {
+        onSelectProject={(projectId, tab, itemId) => {
+          setSelectedExtraDocId(tab === 'docs' ? itemId ?? null : null);
+          setRequestedTaskId(tab === 'board' ? itemId ?? null : null);
           setActiveProjectId(projectId);
           setActiveArea('project');
           setActiveTab(tab);

@@ -135,3 +135,118 @@
   cursor: default;
   opacity: 0.6;
 }
+
+.folio-home-banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  gap: 1.25rem;
+  padding: clamp(1.25rem, 3vw, 2.25rem);
+  border-radius: 1rem;
+  background: #edf1ec;
+}
+.folio-banner-art {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 35%;
+  background: linear-gradient(90deg, #edf1ec, transparent 70%),
+    url('./assets/images/cover_alpine_mist_1795532742817.jpg') center 55% / cover;
+}
+.dark .folio-home-banner { background: #222c28; }
+.dark .folio-banner-art {
+  background-image: linear-gradient(90deg, #222c28, rgb(21 33 29 / 45%)),
+    url('./assets/images/cover_alpine_mist_1795532742817.jpg');
+}
+.folio-search-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  margin: min(12dvh, 6rem) auto auto;
+  padding: 0;
+}
+.folio-search-dialog::backdrop { background: rgb(0 0 0 / 40%); }
+:where(input, textarea, select, [role="button"]):focus-visible {
+  outline: 2px solid #4684c0;
+  outline-offset: 2px;
+}
+
+/* Paper and ink surfaces for the workspace shell. */
+:root {
+  --folio-paper: #faf9f6;
+  --folio-sidebar: #f4f3ee;
+  --folio-panel: #fffefa;
+  --folio-line: #dfdfd6;
+  --folio-ink: #243d34;
+  --folio-muted: #536459;
+  --folio-tint: #e1e9df;
+  --folio-action: #294f40;
+  --folio-action-hover: #193a2e;
+}
+.dark {
+  --folio-paper: #191d1b;
+  --folio-sidebar: #202622;
+  --folio-panel: #242a26;
+  --folio-line: #3b453f;
+  --folio-ink: #e7eee7;
+  --folio-muted: #b6c3ba;
+  --folio-tint: #35473d;
+  --folio-action: #355f4e;
+  --folio-action-hover: #44765f;
+}
+.folio-sidebar, .folio-topbar { border-color: var(--folio-line); }
+.folio-sidebar { background: var(--folio-sidebar); }
+.folio-topbar { background: var(--folio-panel); }
+.folio-monogram, .folio-primary { color: #fff; background: var(--folio-action); }
+.folio-primary:hover:enabled { background: var(--folio-action-hover); }
+.folio-monogram { font-family: Georgia, serif; font-size: 1rem; }
+.folio-navigation > button { min-height: 2.25rem; }
+.folio-nav-highlight { background: var(--folio-tint); box-shadow: inset 3px 0 var(--folio-action); }
+.folio-navigation [aria-current="page"] { color: var(--folio-ink); }
+.folio-editorial-title {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(2.1rem, 3.5vw, 3.3rem);
+  line-height: 1.05;
+  letter-spacing: -.045em;
+  color: var(--folio-ink);
+  overflow-wrap: anywhere;
+}
+.vault-welcome {
+  height: 100%;
+  overflow-y: auto;
+  padding: clamp(1.25rem, 6vw, 5rem) clamp(1rem, 4vw, 4rem);
+  background: var(--folio-paper);
+  container-type: inline-size;
+}
+.vault-welcome-card {
+  display: grid;
+  max-width: 58rem;
+  margin-inline: auto;
+  overflow: hidden;
+  border: 1px solid var(--folio-line);
+  border-radius: 1.25rem;
+  background: var(--folio-panel);
+  box-shadow: 0 12px 36px -24px rgb(39 53 44 / 35%);
+}
+.vault-welcome-art {
+  min-height: clamp(7.5rem, 18vh, 12rem);
+  background: #444857 url('./assets/images/cover_twilight_indigo_1795532743638.jpg') center / cover;
+}
+.vault-welcome-body { min-width: 0; padding: clamp(1.5rem, 4vw, 3.5rem); }
+.vault-book-icon {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  color: var(--folio-ink);
+  background: var(--folio-tint);
+  border-radius: .85rem;
+  margin-bottom: 1.5rem;
+}
+.vault-intro { margin-top: .9rem; max-width: 40ch; color: var(--folio-muted); font-size: .98rem; line-height: 1.6; }
+.vault-actions { margin-top: 1.7rem; }
+.vault-actions button { min-height: 2.55rem; white-space: normal; }
+.vault-welcome-body > div[role="alert"], .vault-actions + div { margin-top: 1rem; }
+@container (min-width: 44rem) {
+  .vault-welcome-card { grid-template-columns: 1.32fr 1fr; }
+  .vault-welcome-body { grid-area: 1 / 1; align-self: center; }
+  .vault-welcome-art { grid-area: 1 / 2; min-height: 23rem; }
+}

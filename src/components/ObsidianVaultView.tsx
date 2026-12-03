@@ -348,9 +348,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     <input
       ref={fallbackInputRef}
       type="file"
-      // @ts-expect-error webkitdirectory is a non-standard attribute supported across Chromium, Firefox, Safari
-      webkitdirectory=""
-      directory=""
+      webkitdirectory
       multiple
       onChange={handleFallbackFolderChange}
       className="hidden"
@@ -364,29 +362,22 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     const isReconnect = vault.mode === 'needs-permission' && Boolean(vault.vaultName);
 
     return (
-      <div className="mx-auto max-w-[760px] px-6 py-12 lg:px-10">
+      <div className="vault-welcome">
         {hiddenFallbackInput}
-
-        <div className="space-y-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-              <span>Local Markdown</span>
-              <span aria-hidden="true">·</span>
-              <span>Two-way sync</span>
-              <span aria-hidden="true">·</span>
-              <span>Works alongside Google Drive</span>
-            </div>
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 sm:text-3xl">
-              {isReconnect
-                ? `Reconnect "${vault.vaultName}"`
-                : 'Connect your Obsidian Vault'}
+        <section className="vault-welcome-card">
+          <div className="vault-welcome-art" aria-hidden="true" />
+          <div className="vault-welcome-body">
+            <div className="vault-book-icon" aria-hidden="true"><BookOpen size={24} strokeWidth={1.6} /></div>
+            <h1 className="folio-editorial-title">
+              {isReconnect ? `Reconnect “${vault.vaultName}”` : 'Your Obsidian vault'}
             </h1>
-            <p className="max-w-xl text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+            <p className="vault-intro">
               {isReconnect
-                ? 'Your browser requires a quick permission confirmation after reload before reading and saving local .md files again.'
-                : 'Open any local Obsidian vault folder from your computer to browse folders, edit notes in Block or raw Markdown mode, follow wikilinks, and save changes straight back to disk.'}
+                ? 'Allow folder access to continue working with your local notes.'
+                : vault.capabilities.canUseLiveFS
+                  ? 'Choose your vault folder to read and edit Markdown notes on your device.'
+                  : 'Import your vault folder to read, edit, and export your Markdown notes.'}
             </p>
-          </div>
 
           {vault.error && (
             <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50/80 px-4 py-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
@@ -405,14 +396,14 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
           )}
 
           {/* Primary Connection Actions */}
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <div className="vault-actions flex flex-wrap items-center gap-2.5">
             {isReconnect ? (
               <>
                 <button
                   type="button"
                   onClick={() => void vault.reconnectSavedVault()}
                   disabled={vault.isScanning}
-                  className="inline-flex items-center gap-2 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 rounded-lg folio-primary px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
                 >
                   {vault.isScanning ? (
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -428,7 +419,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   className="inline-flex items-center gap-2 rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
-                  <span>Choose Another Vault</span>
+                  <span>Choose another vault</span>
                 </button>
                 <button
                   type="button"
@@ -445,28 +436,28 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     type="button"
                     onClick={() => void vault.connectLiveVault()}
                     disabled={vault.isScanning}
-                    className="inline-flex items-center gap-2 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 rounded-lg folio-primary px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
                   >
                     {vault.isScanning ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <FolderOpen className="h-3.5 w-3.5" />
                     )}
-                    <span>Connect Obsidian Vault</span>
+                    <span>Connect vault</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={triggerFallbackPicker}
                     disabled={vault.isScanning}
-                    className="inline-flex items-center gap-2 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 rounded-lg folio-primary px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
                   >
                     {vault.isScanning ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <FolderOpen className="h-3.5 w-3.5" />
                     )}
-                    <span>Open Vault Folder</span>
+                    <span>Import vault</span>
                   </button>
                 )}
 
@@ -478,7 +469,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     className="inline-flex items-center gap-2 rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
                   >
                     <HardDrive className="h-3.5 w-3.5" />
-                    <span>Import Folder Copy</span>
+                    <span>Import a copy</span>
                   </button>
                 ) : (
                   vault.capabilities.hasDirectoryPicker && (
@@ -503,11 +494,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
               {vault.capabilities.inIframe ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span>
-                    Embedded preview frames restrict direct disk writes. Use{' '}
-                    <strong className="font-medium text-neutral-800 dark:text-neutral-200">
-                      Open Vault Folder
-                    </strong>{' '}
-                    to browse, edit, and export .md files here, or open Folio in a standalone browser tab for live two-way saving.
+                    Edits to imported notes are saved by export. Open a separate tab to connect directly to disk.
                   </span>
                   <a
                     href={window.location.href}
@@ -521,44 +508,14 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                 </div>
               ) : (
                 <span>
-                  Your browser does not support direct File System Access writes. Use{' '}
-                  <strong className="font-medium text-neutral-800 dark:text-neutral-200">
-                    Open Vault Folder
-                  </strong>{' '}
-                  to browse and edit notes with one-click .md export, or open Folio in Chrome or Edge for live two-way disk sync.
+                  Export your edits as Markdown files. For direct saving, connect your vault in Chrome or Edge.
                 </span>
               )}
             </div>
           )}
 
-          {/* Quiet Capability Breakdown (no nested cards) */}
-          <div className="grid grid-cols-1 gap-6 border-t border-neutral-200 pt-6 text-xs text-neutral-600 dark:border-neutral-800 dark:text-neutral-400 sm:grid-cols-3">
-            <div className="space-y-1">
-              <div className="font-display text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                Lossless Markdown
-              </div>
-              <p className="leading-relaxed">
-                Preserves YAML frontmatter, Obsidian callouts, checklists, and code blocks across Block and Markdown modes.
-              </p>
-            </div>
-            <div className="space-y-1">
-              <div className="font-display text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                Wikilinks &amp; Backlinks
-              </div>
-              <p className="leading-relaxed">
-                Follow [[note links]] across folders, create missing notes in one click, and inspect incoming backlinks.
-              </p>
-            </div>
-            <div className="space-y-1">
-              <div className="font-display text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                Private &amp; Local
-              </div>
-              <p className="leading-relaxed">
-                Your Obsidian notes stay strictly on your device—completely separate from your Google Drive sync.
-              </p>
-            </div>
           </div>
-        </div>
+        </section>
       </div>
     );
   }

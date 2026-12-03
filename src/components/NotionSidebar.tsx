@@ -421,10 +421,11 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
         opacity: isOpen ? 1 : 0,
       }}
       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-      className="h-screen shrink-0 overflow-hidden"
+      className="h-screen shrink-0 overflow-hidden max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40"
+      inert={!isOpen}
       aria-hidden={!isOpen}
     >
-      <aside className="flex h-screen w-[264px] flex-col border-r border-neutral-200 bg-[#F8F8F7] text-neutral-800 dark:border-neutral-800 dark:bg-[#20201E] dark:text-neutral-200 select-none">
+      <aside className="folio-sidebar flex h-screen w-[264px] flex-col border-r border-neutral-200 bg-[#F8F8F7] text-neutral-800 dark:border-neutral-800 dark:bg-[#20201E] dark:text-neutral-200 select-none">
         {/* Workspace Header */}
         <div className="flex items-center justify-between gap-2 border-b border-neutral-200/70 px-3 py-3 dark:border-neutral-800">
           <button
@@ -440,13 +441,13 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
                 className="h-6 w-6 shrink-0 rounded-md object-cover"
               />
             ) : (
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-neutral-900 text-xs font-semibold text-white dark:bg-neutral-100 dark:text-neutral-900">
+              <span className="folio-monogram flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-neutral-900 text-xs font-semibold text-white dark:bg-neutral-100 dark:text-neutral-900">
                 {(user.displayName || user.email || 'F').charAt(0).toUpperCase()}
               </span>
             )}
             <div className="min-w-0">
               <div className="truncate font-display text-sm font-semibold text-neutral-900 dark:text-neutral-100">
-                Folio Workspace
+                Folio
               </div>
             </div>
           </button>
@@ -495,15 +496,16 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               <Search className="h-3.5 w-3.5" />
               <span>Search</span>
             </span>
-            <kbd className="font-mono text-[10px] text-neutral-400">⌘K</kbd>
+            <kbd className="font-mono text-[10px] text-neutral-400">{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
           </button>
         </div>
 
         {/* Core Workspace Navigation */}
-        <nav className="mt-3 space-y-0.5 px-2" aria-label="Workspace navigation">
+        <nav className="folio-navigation mt-3 space-y-1 px-2.5" aria-label="Workspace navigation">
           <button
             type="button"
             onClick={() => onSelectArea('overview')}
+            aria-current={activeArea === 'overview' ? 'page' : undefined}
             className={`relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
               activeArea === 'overview'
                 ? 'font-medium text-neutral-900 dark:text-neutral-100'
@@ -514,7 +516,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               <motion.span
                 layoutId="sidebar-active-nav"
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute inset-0 rounded-md bg-neutral-200/80 dark:bg-neutral-800"
+                className="folio-nav-highlight absolute inset-0 rounded-lg"
               />
             )}
             <LayoutGrid className="relative z-10 h-4 w-4 shrink-0" />
@@ -523,6 +525,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
           <button
             type="button"
             onClick={() => onSelectArea('daily-planner')}
+            aria-current={activeArea === 'daily-planner' ? 'page' : undefined}
             className={`relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
               activeArea === 'daily-planner'
                 ? 'font-medium text-neutral-900 dark:text-neutral-100'
@@ -533,7 +536,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               <motion.span
                 layoutId="sidebar-active-nav"
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute inset-0 rounded-md bg-neutral-200/80 dark:bg-neutral-800"
+                className="folio-nav-highlight absolute inset-0 rounded-lg"
               />
             )}
             <Calendar className="relative z-10 h-4 w-4 shrink-0" />
@@ -542,6 +545,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
           <button
             type="button"
             onClick={() => onSelectArea('sync-hub')}
+            aria-current={activeArea === 'sync-hub' ? 'page' : undefined}
             className={`relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
               activeArea === 'sync-hub'
                 ? 'font-medium text-neutral-900 dark:text-neutral-100'
@@ -552,7 +556,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               <motion.span
                 layoutId="sidebar-active-nav"
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute inset-0 rounded-md bg-neutral-200/80 dark:bg-neutral-800"
+                className="folio-nav-highlight absolute inset-0 rounded-lg"
               />
             )}
             <span className="relative z-10 flex items-center gap-2.5 truncate">
@@ -582,6 +586,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
           <button
             type="button"
             onClick={() => onSelectArea('drive-browser')}
+            aria-current={activeArea === 'drive-browser' ? 'page' : undefined}
             className={`relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
               activeArea === 'drive-browser'
                 ? 'font-medium text-neutral-900 dark:text-neutral-100'
@@ -592,7 +597,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               <motion.span
                 layoutId="sidebar-active-nav"
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute inset-0 rounded-md bg-neutral-200/80 dark:bg-neutral-800"
+                className="folio-nav-highlight absolute inset-0 rounded-lg"
               />
             )}
             <HardDrive className="relative z-10 h-4 w-4 shrink-0" />
@@ -603,6 +608,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
           <button
             type="button"
             onClick={() => onSelectArea('obsidian')}
+            aria-current={activeArea === 'obsidian' ? 'page' : undefined}
             className={`relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
               activeArea === 'obsidian'
                 ? 'font-medium text-neutral-900 dark:text-neutral-100'
@@ -613,7 +619,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               <motion.span
                 layoutId="sidebar-active-nav"
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute inset-0 rounded-md bg-neutral-200/80 dark:bg-neutral-800"
+                className="folio-nav-highlight absolute inset-0 rounded-lg"
               />
             )}
             <span className="relative z-10 flex items-center gap-2.5 truncate">
@@ -808,7 +814,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
                         >
                           {groupProjects.length === 0 ? (
                             <div className="px-2 py-1 text-[11px] text-neutral-400">
-                              Empty folder · Click to open gallery
+                              Empty folder
                             </div>
                           ) : (
                             groupProjects.map((proj) => renderProjectItem(proj, true))
@@ -1031,11 +1037,6 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
                 <span className="truncate text-xs font-medium text-neutral-800 dark:text-neutral-200">
                   {user.displayName || 'Connected Account'}
                 </span>
-                {isGuestMode && (
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                    Local
-                  </span>
-                )}
               </div>
               <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
                 {user.email}
