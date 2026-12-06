@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useId, useState } from 'react';
-import { BookOpen, Calendar, Files, FileText, Kanban, LayoutGrid, RefreshCw, Search, HardDrive } from 'lucide-react';
+import { BookOpen, Calendar, Files, FileText, Kanban, KeyRound, LayoutGrid, RefreshCw, Search, HardDrive, Sparkles } from 'lucide-react';
 import {
   ObsidianQuickSearchNote,
   ProjectTabView,
@@ -19,6 +19,8 @@ interface CommandPaletteProps {
   onSelectArea: (area: WorkspaceArea) => void;
   onSelectProject: (projectId: string, tab: ProjectTabView, itemId?: string) => void;
   onSelectObsidianNote?: (path: string) => void;
+  onOpenGeminiAssistant?: () => void;
+  onOpenGeminiSettings?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -32,6 +34,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectArea,
   onSelectProject,
   onSelectObsidianNote,
+  onOpenGeminiAssistant,
+  onOpenGeminiSettings,
 }) => {
   const [query, setQuery] = useState('');
 
@@ -95,6 +99,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <BookOpen className="h-4 w-4 text-violet-600 dark:text-violet-400" />,
         action: () => onSelectArea('obsidian'),
       },
+      ...(onOpenGeminiAssistant
+        ? [
+            {
+              id: 'nav-gemini-assistant',
+              label: 'Ask Gemini Assistant',
+              subtitle: 'Workspace AI Side Panel · Ctrl/Cmd+J',
+              icon: <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />,
+              action: onOpenGeminiAssistant,
+            },
+          ]
+        : []),
+      ...(onOpenGeminiSettings
+        ? [
+            {
+              id: 'nav-gemini-settings',
+              label: 'Gemini AI Settings (API Key & Model)',
+              subtitle: 'Stored in browser localStorage',
+              icon: <KeyRound className="h-4 w-4 text-blue-500" />,
+              action: onOpenGeminiSettings,
+            },
+          ]
+        : []),
     ];
 
     for (const page of pages) {
@@ -184,6 +210,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectArea,
     onSelectProject,
     onSelectObsidianNote,
+    onOpenGeminiAssistant,
+    onOpenGeminiSettings,
   ]);
 
   const activeIndex = Math.min(highlight, items.length - 1);

@@ -21,6 +21,7 @@ import {
   Minus,
   Plus,
   Quote,
+  Sparkles,
   SquareCheck,
   Trash2,
   Type,
@@ -28,26 +29,38 @@ import {
 } from 'lucide-react';
 import { DocBlock, DocBlockType, ProjectDocPage } from '../types/workspace';
 import { uid } from '../lib/googleWorkspaceApi';
+import { BlockAiBar } from './BlockAiBar';
 
 interface BlockEditorProps {
   blocks: DocBlock[];
   linkedPages?: ProjectDocPage[];
   onChange: (nextBlocks: DocBlock[]) => void;
   compact?: boolean;
+  documentTitle?: string;
   onCreateSubPage?: (title: string, replaceBlockId?: string) => void;
   onOpenPageDoc?: (docId: string) => void;
 }
 
-interface BlockTypeOption {
-  type: DocBlockType;
+interface SlashCommandOption {
+  type: DocBlockType | 'ai';
   label: string;
   shortLabel: string;
   shortcut: string;
   hint: string;
+  keywords?: string;
   icon: React.ReactNode;
 }
 
-const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
+const BLOCK_TYPE_OPTIONS: SlashCommandOption[] = [
+  {
+    type: 'ai',
+    label: 'Ask Gemini AI',
+    shortLabel: 'Gemini AI',
+    shortcut: '/ai',
+    hint: 'Draft, rewrite, summarize, or extract to-dos',
+    keywords: 'ai gemini ask write summarize rewrite todo',
+    icon: <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />,
+  },
   {
     type: 'paragraph',
     label: 'Text',
@@ -150,6 +163,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   blocks,
   onChange,
   compact = false,
+  documentTitle,
   onCreateSubPage,
   onOpenPageDoc,
   linkedPages,
@@ -158,6 +172,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   const [slashFilter, setSlashFilter] = useState('');
   const [slashIndex, setSlashIndex] = useState(0);
   const [menuBlockId, setMenuBlockId] = useState<string | null>(null);
+  const [aiBlockId, setAiBlockId] = useState<string | null>(null);
   const [turnIntoOpen, setTurnIntoOpen] = useState(false);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(
     blocks[0]?.id || null
@@ -215,7 +230,8 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       opt.label.toLowerCase().includes(q) ||
       opt.shortLabel.toLowerCase().includes(q) ||
       opt.type.toLowerCase().includes(q) ||
-      opt.shortcut.toLowerCase().includes(q)
+      opt.shortcut.toLowerCase().includes(q) ||
+      (opt.keywords ? opt.keywords.toLowerCase().includes(q) : false)
     );
   });
 
@@ -312,7 +328,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
   const convertBlockType = (
     blockId: string,
-    type: DocBlockType,
+    type: DocBlockType | 'ai',
     cleanSlash = false
   ) => {
     const current = blocks.find((b) => b.id === blockId);
@@ -320,6 +336,18 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     const content = cleanSlash
       ? current.content.replace(/\/[^\s]*$/, '').trimStart()
       : current.content;
+
+    if (type === 'ai') {
+      if (cleanSlash) {
+        updateBlock(blockId, { content });
+      }
+      setSlashBlockId(null);
+      setSlashFilter('');
+      setMenuBlockId(null);
+      setTurnIntoOpen(false);
+      setAiBlockId(blockId);
+      return;
+    }
 
     if (type === 'page') {
       setSlashBlockId(null);
@@ -718,6 +746,27 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
                         className="absolute left-0 top-full z-40 mt-1 w-56 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl dark:border-neutral-700 dark:bg-[#242422]"
                       >
+                        {/* Ask Gemini AI Trigger */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuBlockId(null);
+                            setTurnIntoOpen(false);
+                            setAiBlockId(block.id);
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 transition-colors hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                            <span>Ask Gemini AI</span>
+                          </span>
+                          <span className="font-mono text-[10px] text-blue-500/80 dark:text-blue-400/80">
+                            /ai
+                          </span>
+                        </button>
+
+                        <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+
                         {/* Turn Into Sub-Menu Trigger */}
                         <div className="relative">
                           <button
@@ -739,7 +788,10 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                           {turnIntoOpen && (
                             <div className="mt-1 space-y-0.5 border-l border-neutral-200 pl-2 dark:border-neutral-700">
                               {availableOptions
-                                .filter((opt) => opt.type !== 'page')
+                                .filter(
+                                  (opt): opt is SlashCommandOption & { type: DocBlockType } =>
+                                    opt.type !== 'page' && opt.type !== 'ai'
+                                )
                                 .map((opt) => (
                                   <button
                                     key={opt.type}
@@ -1070,6 +1122,34 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                     </motion.div>
                   )}
                 </AnimatePresence>
+
+                {/* Inline Gemini AI Bar */}
+                <AnimatePresence>
+                  {aiBlockId === block.id && (
+                    <BlockAiBar
+                      blocks={blocks}
+                      targetBlock={block}
+                      documentTitle={documentTitle}
+                      onInsertBlocks={(generated) => {
+                        const next = [...blocks];
+                        next.splice(index + 1, 0, ...generated);
+                        onChange(next);
+                        if (generated[0]) {
+                          setFocusBlockId(generated[0].id);
+                        }
+                      }}
+                      onReplaceBlock={(generated) => {
+                        const next = [...blocks];
+                        next.splice(index, 1, ...generated);
+                        onChange(next);
+                        if (generated[0]) {
+                          setFocusBlockId(generated[0].id);
+                        }
+                      }}
+                      onClose={() => setAiBlockId(null)}
+                    />
+                  )}
+                </AnimatePresence>
               </div>
             </motion.div>
           );
@@ -1097,6 +1177,29 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
           >
             <Plus className="h-3.5 w-3.5" />
             <span>New line</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target =
+                (activeBlockId && blocks.find((b) => b.id === activeBlockId)) ||
+                blocks[blocks.length - 1];
+              if (target) {
+                setAiBlockId(target.id);
+              } else {
+                const first: DocBlock = {
+                  id: uid('blk'),
+                  type: 'paragraph',
+                  content: '',
+                };
+                onChange([first]);
+                setAiBlockId(first.id);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Ask Gemini</span>
           </button>
           {onCreateSubPage && (
             <button

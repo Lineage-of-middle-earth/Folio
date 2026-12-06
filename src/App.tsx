@@ -21,6 +21,7 @@ import {
   PanelRight,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -89,10 +90,23 @@ import { ObsidianVaultView } from './components/ObsidianVaultView';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmModal } from './components/ConfirmModal';
 import { DailyPlannerView } from './components/DailyPlannerView';
+import {
+  GeminiAssistantDrawer,
+  WorkspaceAssistantContext,
+} from './components/GeminiAssistantDrawer';
+import { GeminiSettingsModal } from './components/GeminiSettingsModal';
 import { HomeTasksSection } from './components/HomeTasksSection';
 import { LinkWorkspaceModal } from './components/LinkWorkspaceModal';
 import { NewProjectModal } from './components/NewProjectModal';
 import { useObsidianVault } from './hooks/useObsidianVault';
+import {
+  GEMINI_CONFIG_CHANGED_EVENT,
+  OPEN_GEMINI_SETTINGS_EVENT,
+  docBlocksToPlainText,
+  getStoredGeminiApiKey,
+  markdownToDocBlocks,
+} from './lib/geminiClient';
+import { toLocalDateKey } from './lib/dailyRollover';
 
 const GUEST_USER_PROFILE: SidebarUserProfile = {
   uid: GUEST_USER_ID,
@@ -310,6 +324,9 @@ export default function App() {
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [geminiAssistantOpen, setGeminiAssistantOpen] = useState(false);
+  const [geminiSettingsOpen, setGeminiSettingsOpen] = useState(false);
+  const [hasGeminiKey, setHasGeminiKey] = useState(() => Boolean(getStoredGeminiApiKey()));
   const [linkModalState, setLinkModalState] = useState<{
     open: boolean;
     mode: 'import-project' | 'link-to-project' | 'link-to-task' | 'link-extra-doc';
@@ -361,16 +378,31 @@ export default function App() {
     }
   }, [darkMode]);
 
-  // Global Cmd+K / Ctrl+K listener
+  // Global Cmd+K / Ctrl+K and Cmd+J / Ctrl+J listeners
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandOpen((prev) => !prev);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setGeminiAssistantOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
+  }, []);
+
+  // Sync Gemini settings modal trigger & stored key badge
+  useEffect(() => {
+    const openSettings = () => setGeminiSettingsOpen(true);
+    const syncKeyState = () => setHasGeminiKey(Boolean(getStoredGeminiApiKey()));
+    window.addEventListener(OPEN_GEMINI_SETTINGS_EVENT, openSettings);
+    window.addEventListener(GEMINI_CONFIG_CHANGED_EVENT, syncKeyState);
+    return () => {
+      window.removeEventListener(OPEN_GEMINI_SETTINGS_EVENT, openSettings);
+      window.removeEventListener(GEMINI_CONFIG_CHANGED_EVENT, syncKeyState);
+    };
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -857,6 +889,218 @@ export default function App() {
       setProjects((prev) => prev.map((p) => (p.id === projectId ? updater(p) : p)));
     },
     []
+  );
+
+  const assistantContext = useMemo<WorkspaceAssistantContext>(() => {
+    if (sidePeekStandalonePage) {
+      return {
+        label: `Page · ${sidePeekStandalonePage.title}`,
+        summary: `Standalone Page "${sidePeekStandalonePage.title}":\n${docBlocksToPlainText(
+          sidePeekStandalonePage.blocks
+        )}`,
+        canInsertToPage: true,
+        insertTargetLabel: sidePeekStandalonePage.title,
+        canCreateProjectTasks: Boolean(activeProject),
+        projectTitle: activeProject?.title,
+      };
+    }
+
+    if (activeArea === 'project' && activeProject) {
+      const taskLines = activeProject.tasks
+        .map(
+          (t) =>
+            `- [${t.status}] (${t.priority}) ${t.title}${
+              t.dueDate ? ` · due ${t.dueDate}` : ''
+            }`
+        )
+        .join('\n');
+      const briefText = docBlocksToPlainText(activeProject.blocks);
+      return {
+        label: `Project · ${activeProject.title}`,
+        summary: [
+          `Project: ${activeProject.title}`,
+          briefText ? `Brief:\n${briefText}` : '',
+          taskLines ? `Tasks (${activeProject.tasks.length}):\n${taskLines}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        canInsertToPage: true,
+        insertTargetLabel: `${activeProject.title} brief`,
+        canCreateProjectTasks: true,
+        projectTitle: activeProject.title,
+      };
+    }
+
+    if (activeArea === 'standalone-page' && activeStandalonePage) {
+      return {
+        label: `Page · ${activeStandalonePage.title}`,
+        summary: `Standalone Page "${activeStandalonePage.title}":\n${docBlocksToPlainText(
+          activeStandalonePage.blocks
+        )}`,
+        canInsertToPage: true,
+        insertTargetLabel: activeStandalonePage.title,
+        canCreateProjectTasks: false,
+      };
+    }
+
+    if (activeArea === 'obsidian' && obsidianVault.activeNote) {
+      return {
+        label: `Obsidian · ${obsidianVault.activeNote.title}`,
+        summary: `Obsidian Note (${obsidianVault.activeNote.path}):\n${
+          obsidianVault.activeNote.rawMarkdown ||
+          docBlocksToPlainText(obsidianVault.activeNote.blocks)
+        }`,
+        canInsertToPage: true,
+        insertTargetLabel: obsidianVault.activeNote.title,
+        canCreateProjectTasks: false,
+      };
+    }
+
+    if (activeArea === 'daily-planner') {
+      const todayKey = toLocalDateKey(new Date());
+      let plannerSummary = `Daily Planner (${todayKey})`;
+      try {
+        const raw = localStorage.getItem(
+          `folio_daily_planner_v1_${user?.uid || 'local'}`
+        );
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            tasksByDate?: Record<string, Array<{ title: string; completed: boolean; tag?: string }>>;
+            notesByDate?: Record<string, string>;
+          };
+          const todayTasks = parsed.tasksByDate?.[todayKey] || [];
+          const todayNotes = parsed.notesByDate?.[todayKey] || '';
+          plannerSummary = [
+            `Daily Planner (${todayKey})`,
+            todayTasks.length
+              ? `Today's tasks:\n${todayTasks
+                  .map((t) => `- [${t.completed ? 'x' : ' '}] ${t.title}${t.tag ? ` (${t.tag})` : ''}`)
+                  .join('\n')}`
+              : 'No daily tasks logged for today yet.',
+            todayNotes ? `Today's notes:\n${todayNotes}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+      return {
+        label: 'Daily Planner',
+        summary: plannerSummary,
+        canInsertToPage: false,
+        canCreateProjectTasks: false,
+      };
+    }
+
+    const overviewProjects = projects
+      .slice(0, 12)
+      .map((p) => {
+        const done = p.tasks.filter((t) => t.status === 'Done').length;
+        return `- ${p.title} (${done}/${p.tasks.length} tasks done)`;
+      })
+      .join('\n');
+    const overviewPages = standalonePages
+      .slice(0, 12)
+      .map((pg) => `- ${pg.title}`)
+      .join('\n');
+
+    return {
+      label: 'Workspace Overview',
+      summary: [
+        overviewProjects ? `Projects:\n${overviewProjects}` : '',
+        overviewPages ? `Pages:\n${overviewPages}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      canInsertToPage: false,
+      canCreateProjectTasks: false,
+    };
+  }, [
+    sidePeekStandalonePage,
+    activeArea,
+    activeProject,
+    activeStandalonePage,
+    obsidianVault.activeNote,
+    user?.uid,
+    projects,
+    standalonePages,
+  ]);
+
+  const handleInsertGeminiReplyToPage = useCallback(
+    (markdown: string) => {
+      const newBlocks = markdownToDocBlocks(markdown);
+      if (sidePeekStandalonePage) {
+        setStandalonePages((prev) =>
+          prev.map((pg) =>
+            pg.id === sidePeekStandalonePage.id
+              ? { ...pg, blocks: [...pg.blocks, ...newBlocks], dirty: true }
+              : pg
+          )
+        );
+        showToast(`Inserted Gemini blocks into "${sidePeekStandalonePage.title}"`);
+        return;
+      }
+      if (activeArea === 'project' && activeProject) {
+        updateLocalProject(activeProject.id, (p) => ({
+          ...p,
+          blocks: [...p.blocks, ...newBlocks],
+          dirtyDoc: true,
+        }));
+        showToast(`Inserted Gemini blocks into "${activeProject.title}"`);
+        return;
+      }
+      if (activeArea === 'standalone-page' && activeStandalonePage) {
+        setStandalonePages((prev) =>
+          prev.map((pg) =>
+            pg.id === activeStandalonePage.id
+              ? { ...pg, blocks: [...pg.blocks, ...newBlocks], dirty: true }
+              : pg
+          )
+        );
+        showToast(`Inserted Gemini blocks into "${activeStandalonePage.title}"`);
+        return;
+      }
+      if (activeArea === 'obsidian' && obsidianVault.activeNote) {
+        obsidianVault.updateNoteBlocks(obsidianVault.activeNote.path, [
+          ...obsidianVault.activeNote.blocks,
+          ...newBlocks,
+        ]);
+        showToast(`Inserted Gemini blocks into "${obsidianVault.activeNote.title}"`);
+      }
+    },
+    [
+      sidePeekStandalonePage,
+      activeArea,
+      activeProject,
+      activeStandalonePage,
+      obsidianVault,
+      updateLocalProject,
+      showToast,
+    ]
+  );
+
+  const handleCreateGeminiTasks = useCallback(
+    (titles: string[]) => {
+      if (!activeProject || titles.length === 0) return;
+      const newTasks: TaskItem[] = titles.map((title) => ({
+        id: uid('task'),
+        title,
+        status: 'Backlog',
+        priority: 'Medium',
+        assignee: user?.displayName || 'Me',
+        dueDate: '',
+        tags: 'AI',
+        notes: '',
+      }));
+      updateLocalProject(activeProject.id, (p) => ({
+        ...p,
+        tasks: [...p.tasks, ...newTasks],
+        dirtyTasks: true,
+      }));
+      showToast(`Added ${newTasks.length} tasks to "${activeProject.title}"`);
+    },
+    [activeProject, user?.displayName, updateLocalProject, showToast]
   );
 
   // Create new project inside Folio Workspace folder (or locally in Guest Mode)
@@ -3470,6 +3714,15 @@ export default function App() {
         }
         obsidianNoteCount={obsidianVault.notePaths.length}
         obsidianDirtyCount={obsidianVault.dirtyNotesCount}
+        hasGeminiKey={hasGeminiKey}
+        onOpenGeminiAssistant={() => {
+          closeCompactSidebar();
+          setGeminiAssistantOpen(true);
+        }}
+        onOpenGeminiSettings={() => {
+          closeCompactSidebar();
+          setGeminiSettingsOpen(true);
+        }}
       />
 
       <div inert={compactLayout && sidebarOpen} className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -3630,6 +3883,20 @@ export default function App() {
                 <span>Reconnect</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setGeminiAssistantOpen((prev) => !prev)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                geminiAssistantOpen
+                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50 hover:text-neutral-900 dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-200 dark:hover:bg-neutral-800'
+              }`}
+              title="Toggle Gemini Workspace Assistant (Ctrl/Cmd+J)"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden sm:inline">Ask Gemini</span>
+            </button>
+
             <button
               type="button"
               onClick={handleToggleFullWidth}
@@ -4751,6 +5018,28 @@ export default function App() {
           setActiveArea('obsidian');
           void obsidianVault.selectNote(path);
         }}
+        onOpenGeminiAssistant={() => setGeminiAssistantOpen(true)}
+        onOpenGeminiSettings={() => setGeminiSettingsOpen(true)}
+      />
+
+      <GeminiAssistantDrawer
+        isOpen={geminiAssistantOpen}
+        context={assistantContext}
+        onClose={() => setGeminiAssistantOpen(false)}
+        onOpenSettings={() => setGeminiSettingsOpen(true)}
+        onInsertReplyToPage={handleInsertGeminiReplyToPage}
+        onCreateTasksFromReply={handleCreateGeminiTasks}
+        onSaveReplyAsNewPage={(title, markdown) => {
+          const blocks = markdownToDocBlocks(markdown);
+          handleCreateWorkspaceStandalonePage(null, title, undefined, blocks, 'side');
+          setGeminiAssistantOpen(false);
+        }}
+      />
+
+      <GeminiSettingsModal
+        isOpen={geminiSettingsOpen}
+        onClose={() => setGeminiSettingsOpen(false)}
+        onNotify={showToast}
       />
 
       <NewProjectModal

@@ -25,6 +25,8 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
+  Sparkles,
   Sun,
   Table2,
   Trash2,
@@ -83,6 +85,9 @@ interface NotionSidebarProps {
   obsidianConnected?: boolean;
   obsidianNoteCount?: number;
   obsidianDirtyCount?: number;
+  hasGeminiKey?: boolean;
+  onOpenGeminiAssistant?: () => void;
+  onOpenGeminiSettings?: () => void;
 }
 
 export const NotionSidebar: React.FC<NotionSidebarProps> = ({
@@ -123,6 +128,9 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
   obsidianConnected = false,
   obsidianNoteCount = 0,
   obsidianDirtyCount = 0,
+  hasGeminiKey = false,
+  onOpenGeminiAssistant,
+  onOpenGeminiSettings,
 }) => {
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -636,6 +644,31 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
               </span>
             ) : null}
           </button>
+          {onOpenGeminiAssistant && (
+            <button
+              type="button"
+              onClick={onOpenGeminiAssistant}
+              className="relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 transition-colors hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100"
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <Sparkles className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="truncate">Gemini AI</span>
+              </span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    hasGeminiKey
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                  }`}
+                  title={hasGeminiKey ? 'Gemini key saved' : 'Gemini key needed'}
+                />
+                <kbd className="font-mono text-[10px] text-neutral-400">
+                  {/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘J' : 'Ctrl J'}
+                </kbd>
+              </span>
+            </button>
+          )}
         </nav>
 
         {/* Scrollable Projects, Folders & Standalone Pages */}
@@ -1042,6 +1075,17 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
                 {user.email}
               </div>
             </div>
+            {onOpenGeminiSettings && (
+              <button
+                type="button"
+                onClick={onOpenGeminiSettings}
+                className="rounded-md p-1.5 text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                title="Gemini AI Settings"
+                aria-label="Gemini AI Settings"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onLogout}
