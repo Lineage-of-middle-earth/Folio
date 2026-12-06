@@ -158,8 +158,52 @@ export function formatGeminiError(err: unknown): string {
   return 'Gemini request failed. Please try again.';
 }
 
+export interface GeminiImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  base64Data: string;
+  previewUrl: string;
+}
+
+export function readImageFileAsAttachment(file: File): Promise<GeminiImageAttachment> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error(`"${file.name}" is not a supported image file.`));
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      reject(new Error(`"${file.name}" exceeds the 15 MB image limit.`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) {
+        reject(new Error(`Invalid image data in "${file.name}".`));
+        return;
+      }
+      const header = dataUrl.slice(0, commaIdx);
+      const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+      const mimeType = mimeMatch?.[1] || file.type || 'image/png';
+      const base64Data = dataUrl.slice(commaIdx + 1);
+      resolve({
+        id: uid('img'),
+        name: file.name || 'image.png',
+        mimeType,
+        base64Data,
+        previewUrl: dataUrl,
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export interface RunGeminiOptions {
   prompt: string;
+  images?: GeminiImageAttachment[];
   systemInstruction?: string;
   previousInteractionId?: string;
   model?: string;
@@ -179,6 +223,7 @@ export interface RunGeminiResult {
  */
 export async function runGeminiInteraction({
   prompt,
+  images,
   systemInstruction,
   previousInteractionId,
   model,
@@ -194,11 +239,23 @@ export async function runGeminiInteraction({
   const resolvedModel = model || getStoredGeminiModel();
   const client = new GoogleGenAI({ apiKey });
 
+  const inputPayload =
+    images && images.length > 0
+      ? [
+          { type: 'text' as const, text: prompt },
+          ...images.map((img) => ({
+            type: 'image' as const,
+            data: img.base64Data,
+            mime_type: img.mimeType,
+          })),
+        ]
+      : prompt;
+
   if (onChunk) {
     const stream = await client.interactions.create(
       {
         model: resolvedModel,
-        input: prompt,
+        input: inputPayload,
         system_instruction: systemInstruction,
         previous_interaction_id: previousInteractionId,
         stream: true,
@@ -236,7 +293,7 @@ export async function runGeminiInteraction({
   const interaction = await client.interactions.create(
     {
       model: resolvedModel,
-      input: prompt,
+      input: inputPayload,
       system_instruction: systemInstruction,
       previous_interaction_id: previousInteractionId,
     },

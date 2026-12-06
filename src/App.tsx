@@ -3725,7 +3725,7 @@ export default function App() {
         }}
       />
 
-      <div inert={compactLayout && sidebarOpen} className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div inert={compactLayout && (sidebarOpen || geminiAssistantOpen)} className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Breadcrumb & Primary Action Header */}
         <header className="folio-topbar flex h-12 shrink-0 items-center justify-between gap-4 border-b border-neutral-200 px-4 dark:border-neutral-800 lg:px-6">
           <div className="flex min-w-0 items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
@@ -4997,6 +4997,29 @@ export default function App() {
         </main>
       </div>
 
+      {compactLayout && geminiAssistantOpen && (
+        <button
+          type="button"
+          aria-label="Close Gemini Assistant"
+          onClick={() => setGeminiAssistantOpen(false)}
+          className="fixed inset-0 z-30 bg-black/35"
+        />
+      )}
+
+      <GeminiAssistantDrawer
+        isOpen={geminiAssistantOpen}
+        context={assistantContext}
+        onClose={() => setGeminiAssistantOpen(false)}
+        onOpenSettings={() => setGeminiSettingsOpen(true)}
+        onInsertReplyToPage={handleInsertGeminiReplyToPage}
+        onCreateTasksFromReply={handleCreateGeminiTasks}
+        onSaveReplyAsNewPage={(title, markdown) => {
+          const blocks = markdownToDocBlocks(markdown);
+          handleCreateWorkspaceStandalonePage(null, title, undefined, blocks, 'side');
+          if (compactLayout) setGeminiAssistantOpen(false);
+        }}
+      />
+
       {/* Modals & Overlays */}
       <CommandPalette
         isOpen={commandOpen}
@@ -5020,20 +5043,6 @@ export default function App() {
         }}
         onOpenGeminiAssistant={() => setGeminiAssistantOpen(true)}
         onOpenGeminiSettings={() => setGeminiSettingsOpen(true)}
-      />
-
-      <GeminiAssistantDrawer
-        isOpen={geminiAssistantOpen}
-        context={assistantContext}
-        onClose={() => setGeminiAssistantOpen(false)}
-        onOpenSettings={() => setGeminiSettingsOpen(true)}
-        onInsertReplyToPage={handleInsertGeminiReplyToPage}
-        onCreateTasksFromReply={handleCreateGeminiTasks}
-        onSaveReplyAsNewPage={(title, markdown) => {
-          const blocks = markdownToDocBlocks(markdown);
-          handleCreateWorkspaceStandalonePage(null, title, undefined, blocks, 'side');
-          setGeminiAssistantOpen(false);
-        }}
       />
 
       <GeminiSettingsModal
