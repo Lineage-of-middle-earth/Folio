@@ -4,28 +4,35 @@ import {
   ObsidianBacklinkEntry,
   ObsidianConnectionMode,
   ObsidianNoteRecord,
+  ObsidianOpenTab,
   ObsidianQuickSearchNote,
   ObsidianVaultNode,
+  ObsidianVaultSummary,
 } from '../types/workspace';
 import {
   FSDirectoryHandle,
   FSFileHandle,
+  StoredVaultEntry,
   buildVaultTreeFromPaths,
-  clearVaultHandleFromIDB,
+  collectFolderPaths,
+  countFoldersInTree,
   createFolderOnDisk,
   createNoteOnDisk,
   deleteNoteOnDisk,
   downloadMarkdownFile,
   getFileSystemCapabilities,
   importObsidianVaultFromFileList,
-  loadVaultHandleFromIDB,
+  isSameDirectoryHandle,
+  loadVaultEntriesFromIDB,
+  parseNestedNoteInput,
   pickLocalObsidianVault,
   queryVaultPermission,
   readMarkdownFromHandle,
+  removeVaultEntryFromIDB,
   renameNoteOnDisk,
   requestVaultPermission,
-  sanitizeFileName,
-  saveVaultHandleToIDB,
+  sanitizeFolderSegment,
+  saveVaultEntryToIDB,
   scanVaultDirectoryHandle,
   writeMarkdownToHandle,
 } from '../lib/obsidianVaultFs';
@@ -39,17 +46,37 @@ import {
 } from '../lib/obsidianMarkdown';
 
 const AUTOSAVE_PREF_KEY = 'folio_obsidian_autosave_v1';
+const ACTIVE_VAULT_PREF_KEY = 'folio_obsidian_active_vault_v1';
 
 interface UseObsidianVaultOptions {
   initialNotePath?: string | null;
+  initialVaultId?: string | null;
   onNotify?: (message: string) => void;
   onLogActivity?: (title: string, action: string) => void;
 }
 
+interface VaultInstanceState {
+  id: string;
+  name: string;
+  mode: ObsidianConnectionMode;
+  rootHandle: FSDirectoryHandle | null;
+  fileHandles: Record<string, FSFileHandle>;
+  extraFolders: string[];
+  tree: ObsidianVaultNode[];
+  notePaths: string[];
+  notesByPath: Record<string, ObsidianNoteRecord>;
+  activeNotePath: string | null;
+  addedAt: number;
+  lastOpenedAt: number;
+}
+
 export interface ObsidianVaultController {
+  activeVaultId: string | null;
+  vaults: ObsidianVaultSummary[];
   mode: ObsidianConnectionMode;
   vaultName: string | null;
   tree: ObsidianVaultNode[];
+  folderPaths: string[];
   notePaths: string[];
   notesByPath: Record<string, ObsidianNoteRecord>;
   activeNotePath: string | null;
@@ -68,19 +95,33 @@ export interface ObsidianVaultController {
   allTags: string[];
   backlinksForActive: ObsidianBacklinkEntry[];
   dirtyNotesCount: number;
+  totalNoteCount: number;
+  totalDirtyCount: number;
   quickSearchNotes: ObsidianQuickSearchNote[];
+  openTabs: ObsidianOpenTab[];
+  activeTabId: string | null;
   connectLiveVault: () => Promise<boolean>;
-  reconnectSavedVault: () => Promise<boolean>;
+  reconnectSavedVault: (vaultId?: string) => Promise<boolean>;
   importFallbackFolder: (files: FileList) => Promise<void>;
-  disconnectVault: () => Promise<void>;
+  switchVault: (vaultId: string) => Promise<void>;
+  disconnectVault: (vaultId?: string) => Promise<void>;
   refreshVaultFromDisk: () => Promise<void>;
-  selectNote: (path: string) => Promise<void>;
+  selectNote: (path: string, vaultId?: string) => Promise<void>;
+  openNoteInNewTab: (path: string, vaultId?: string) => Promise<void>;
+  activateTab: (tabId: string) => Promise<void>;
+  closeTab: (tabId: string) => void;
+  getTabNoteMeta: (tab: ObsidianOpenTab) => {
+    title: string;
+    vaultName: string;
+    dirty: boolean;
+  };
+  deselectNote: () => void;
   updateNoteBlocks: (path: string, nextBlocks: DocBlock[]) => void;
   updateNoteRawMarkdown: (path: string, nextRaw: string) => void;
-  saveNoteNow: (path: string) => Promise<void>;
+  saveNoteNow: (path: string, vaultId?: string) => Promise<void>;
   reloadNoteFromDisk: (path: string) => Promise<void>;
   createNote: (folderPath: string, name: string) => Promise<string | null>;
-  createFolder: (parentFolderPath: string, name: string) => Promise<void>;
+  createFolder: (parentFolderPath: string, name: string) => Promise<string | null>;
   renameNote: (oldPath: string, newBaseName: string) => Promise<string | null>;
   deleteNote: (path: string) => Promise<void>;
   downloadNote: (path: string) => void;
@@ -88,19 +129,22 @@ export interface ObsidianVaultController {
   resolveWikilink: (target: string) => string | null;
 }
 
+function makeTimerKey(vaultId: string, path: string): string {
+  return `${vaultId}::${path}`;
+}
+
 export function useObsidianVault({
   initialNotePath = null,
+  initialVaultId = null,
   onNotify,
   onLogActivity,
 }: UseObsidianVaultOptions = {}): ObsidianVaultController {
   const capabilities = useMemo(() => getFileSystemCapabilities(), []);
 
-  const [mode, setMode] = useState<ObsidianConnectionMode>('disconnected');
-  const [vaultName, setVaultName] = useState<string | null>(null);
-  const [tree, setTree] = useState<ObsidianVaultNode[]>([]);
-  const [notePaths, setNotePaths] = useState<string[]>([]);
-  const [notesByPath, setNotesByPath] = useState<Record<string, ObsidianNoteRecord>>({});
-  const [activeNotePath, setActiveNotePath] = useState<string | null>(initialNotePath);
+  const [vaultStates, setVaultStates] = useState<Record<string, VaultInstanceState>>({});
+  const [activeVaultId, setActiveVaultId] = useState<string | null>(null);
+  const [openTabs, setOpenTabs] = useState<ObsidianOpenTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [isLoadingNote, setIsLoadingNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,20 +158,93 @@ export function useObsidianVault({
     }
   });
 
-  const rootHandleRef = useRef<FSDirectoryHandle | null>(null);
-  const fileHandlesRef = useRef<Record<string, FSFileHandle>>({});
-  const extraFoldersRef = useRef<string[]>([]);
-  const notesRef = useRef<Record<string, ObsidianNoteRecord>>({});
+  const vaultStatesRef = useRef<Record<string, VaultInstanceState>>({});
+  const activeVaultIdRef = useRef<string | null>(null);
+  const openTabsRef = useRef<ObsidianOpenTab[]>([]);
+  const activeTabIdRef = useRef<string | null>(null);
   const autoSaveTimersRef = useRef<Record<string, number>>({});
-  const modeRef = useRef<ObsidianConnectionMode>('disconnected');
 
-  useEffect(() => {
-    notesRef.current = notesByPath;
-  }, [notesByPath]);
+  const commitTabs = useCallback(
+    (nextTabs: ObsidianOpenTab[], nextActiveTabId: string | null) => {
+      openTabsRef.current = nextTabs;
+      activeTabIdRef.current = nextActiveTabId;
+      setOpenTabs(nextTabs);
+      setActiveTabId(nextActiveTabId);
+    },
+    []
+  );
 
-  useEffect(() => {
-    modeRef.current = mode;
-  }, [mode]);
+  const ensureOrReplaceTab = useCallback(
+    (vaultId: string, path: string, mode: 'replace' | 'new-tab') => {
+      const existing = openTabsRef.current.find(
+        (t) => t.vaultId === vaultId && t.path === path
+      );
+      if (existing) {
+        commitTabs(openTabsRef.current, existing.id);
+        return;
+      }
+      if (mode === 'replace' && activeTabIdRef.current) {
+        const idx = openTabsRef.current.findIndex(
+          (t) => t.id === activeTabIdRef.current
+        );
+        if (idx !== -1) {
+          const updated = [...openTabsRef.current];
+          updated[idx] = { ...updated[idx], vaultId, path };
+          commitTabs(updated, updated[idx].id);
+          return;
+        }
+      }
+      const newTab: ObsidianOpenTab = {
+        id: `tab_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        vaultId,
+        path,
+      };
+      commitTabs([...openTabsRef.current, newTab], newTab.id);
+    },
+    [commitTabs]
+  );
+
+  const commitVaultStates = useCallback(
+    (
+      updater: (
+        prev: Record<string, VaultInstanceState>
+      ) => Record<string, VaultInstanceState>
+    ) => {
+      const next = updater(vaultStatesRef.current);
+      vaultStatesRef.current = next;
+      setVaultStates(next);
+    },
+    []
+  );
+
+  const updateSingleVault = useCallback(
+    (
+      vaultId: string,
+      updater: (curr: VaultInstanceState) => VaultInstanceState
+    ) => {
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr) return;
+      const updated = updater(curr);
+      const next = { ...vaultStatesRef.current, [vaultId]: updated };
+      vaultStatesRef.current = next;
+      setVaultStates(next);
+    },
+    []
+  );
+
+  const setActiveVault = useCallback((vaultId: string | null) => {
+    activeVaultIdRef.current = vaultId;
+    setActiveVaultId(vaultId);
+    try {
+      if (vaultId) {
+        localStorage.setItem(ACTIVE_VAULT_PREF_KEY, vaultId);
+      } else {
+        localStorage.removeItem(ACTIVE_VAULT_PREF_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const toggleAutoSave = useCallback(() => {
     setAutoSave((prev) => {
@@ -145,17 +262,24 @@ export function useObsidianVault({
 
   // Load note content lazily in live-fs mode
   const loadNoteFromHandle = useCallback(
-    async (path: string, forceReload = false): Promise<ObsidianNoteRecord | null> => {
-      const existing = notesRef.current[path];
+    async (
+      vaultId: string,
+      path: string,
+      forceReload = false
+    ): Promise<ObsidianNoteRecord | null> => {
+      const vault = vaultStatesRef.current[vaultId];
+      if (!vault) return null;
+
+      const existing = vault.notesByPath[path];
       if (!forceReload && existing && existing.dirty) {
         return existing;
       }
 
-      if (modeRef.current !== 'live-fs') {
+      if (vault.mode !== 'live-fs') {
         return existing || null;
       }
 
-      const handle = fileHandlesRef.current[path];
+      const handle = vault.fileHandles[path];
       if (!handle) return existing || null;
 
       setIsLoadingNote(true);
@@ -165,7 +289,10 @@ export function useObsidianVault({
           dirty: false,
           lastSavedAt: new Date(lastModified).toISOString(),
         });
-        setNotesByPath((prev) => ({ ...prev, [path]: record }));
+        updateSingleVault(vaultId, (curr) => ({
+          ...curr,
+          notesByPath: { ...curr.notesByPath, [path]: record },
+        }));
         return record;
       } catch (err) {
         setError(
@@ -178,19 +305,25 @@ export function useObsidianVault({
         setIsLoadingNote(false);
       }
     },
-    []
+    [updateSingleVault]
   );
 
-  // Hydrate all notes in background (capped reasonably) so #tags and [[backlinks]] work across the vault
+  // Hydrate notes in background so #tags and [[backlinks]] work across the vault
   const hydrateVaultIndexInBackground = useCallback(
-    async (paths: string[], handles: Record<string, FSFileHandle>) => {
+    async (
+      vaultId: string,
+      paths: string[],
+      handles: Record<string, FSFileHandle>
+    ) => {
       const limit = Math.min(paths.length, 250);
       const batchSize = 20;
       for (let i = 0; i < limit; i += batchSize) {
+        if (!vaultStatesRef.current[vaultId]) return;
         const slice = paths.slice(i, i + batchSize);
         const results = await Promise.all(
           slice.map(async (p) => {
-            if (notesRef.current[p]?.dirty) return null;
+            const currentVault = vaultStatesRef.current[vaultId];
+            if (!currentVault || currentVault.notesByPath[p]?.dirty) return null;
             const handle = handles[p];
             if (!handle) return null;
             try {
@@ -205,63 +338,91 @@ export function useObsidianVault({
           })
         );
         const updates: Record<string, ObsidianNoteRecord> = {};
+        const currentVault = vaultStatesRef.current[vaultId];
+        if (!currentVault) return;
         results.forEach((rec) => {
-          if (rec && !notesRef.current[rec.path]?.dirty) {
+          if (rec && !currentVault.notesByPath[rec.path]?.dirty) {
             updates[rec.path] = rec;
           }
         });
         if (Object.keys(updates).length > 0) {
-          setNotesByPath((prev) => ({ ...prev, ...updates }));
+          updateSingleVault(vaultId, (curr) => {
+            const merged = { ...curr.notesByPath };
+            for (const [k, rec] of Object.entries(updates)) {
+              if (!merged[k]?.dirty) {
+                merged[k] = rec;
+              }
+            }
+            return { ...curr, notesByPath: merged };
+          });
         }
       }
     },
-    []
+    [updateSingleVault]
   );
 
   const openAndScanRootHandle = useCallback(
-    async (handle: FSDirectoryHandle, preferredNotePath?: string | null) => {
+    async (
+      vaultId: string,
+      handle: FSDirectoryHandle,
+      preferredNotePath?: string | null,
+      addedAt = Date.now()
+    ): Promise<boolean> => {
       setIsScanning(true);
       setError(null);
       try {
         const scanned = await scanVaultDirectoryHandle(handle);
-        rootHandleRef.current = handle;
-        fileHandlesRef.current = scanned.fileHandles;
-        setVaultName(handle.name);
-        setTree(scanned.tree);
-        setNotePaths(scanned.notePaths);
-        setMode('live-fs');
-        modeRef.current = 'live-fs';
-
-        // Keep dirty local edits if re-scanning, drop deleted files
-        setNotesByPath((prev) => {
-          const next: Record<string, ObsidianNoteRecord> = {};
-          const validSet = new Set(scanned.notePaths);
-          Object.entries(prev).forEach(([p, rec]) => {
+        const prevVault = vaultStatesRef.current[vaultId];
+        const validSet = new Set(scanned.notePaths);
+        const retainedNotes: Record<string, ObsidianNoteRecord> = {};
+        if (prevVault) {
+          Object.entries(prevVault.notesByPath).forEach(([p, rec]) => {
             if (validSet.has(p)) {
-              next[p] = rec;
+              retainedNotes[p] = rec;
             }
           });
-          return next;
-        });
+        }
 
-        // Pick active note: preferred -> existing -> first available
         const candidatePath =
           (preferredNotePath && scanned.fileHandles[preferredNotePath]
             ? preferredNotePath
             : null) ||
-          (activeNotePath && scanned.fileHandles[activeNotePath]
-            ? activeNotePath
+          (prevVault?.activeNotePath && scanned.fileHandles[prevVault.activeNotePath]
+            ? prevVault.activeNotePath
             : null) ||
           scanned.notePaths[0] ||
           null;
 
-        setActiveNotePath(candidatePath);
+        const now = Date.now();
+        const nextVault: VaultInstanceState = {
+          id: vaultId,
+          name: handle.name,
+          mode: 'live-fs',
+          rootHandle: handle,
+          fileHandles: scanned.fileHandles,
+          extraFolders: [],
+          tree: scanned.tree,
+          notePaths: scanned.notePaths,
+          notesByPath: retainedNotes,
+          activeNotePath: candidatePath,
+          addedAt: prevVault?.addedAt ?? addedAt,
+          lastOpenedAt: now,
+        };
+
+        commitVaultStates((prev) => ({ ...prev, [vaultId]: nextVault }));
+
         if (candidatePath) {
-          await loadNoteFromHandle(candidatePath, false);
+          if (vaultId === activeVaultIdRef.current && !activeTabIdRef.current) {
+            ensureOrReplaceTab(vaultId, candidatePath, 'new-tab');
+          }
+          await loadNoteFromHandle(vaultId, candidatePath, false);
         }
 
-        // Background index for #tags & backlinks
-        void hydrateVaultIndexInBackground(scanned.notePaths, scanned.fileHandles);
+        void hydrateVaultIndexInBackground(
+          vaultId,
+          scanned.notePaths,
+          scanned.fileHandles
+        );
         return true;
       } catch (err) {
         setError(
@@ -274,35 +435,79 @@ export function useObsidianVault({
         setIsScanning(false);
       }
     },
-    [activeNotePath, hydrateVaultIndexInBackground, loadNoteFromHandle]
+    [commitVaultStates, ensureOrReplaceTab, hydrateVaultIndexInBackground, loadNoteFromHandle]
   );
 
-  // Check IndexedDB on mount for a previously connected vault handle
+  // Restore saved vaults from IndexedDB on initial mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
       if (!capabilities.hasDirectoryPicker) return;
-      const savedHandle = await loadVaultHandleFromIDB();
-      if (!savedHandle || cancelled) return;
-      rootHandleRef.current = savedHandle;
-      setVaultName(savedHandle.name);
+      const savedEntries = await loadVaultEntriesFromIDB();
+      if (!savedEntries.length || cancelled) return;
 
-      if (capabilities.canUseLiveFS) {
-        const perm = await queryVaultPermission(savedHandle);
-        if (cancelled) return;
-        if (perm === 'granted') {
-          await openAndScanRootHandle(savedHandle, initialNotePath);
-        } else {
-          setMode('needs-permission');
+      let preferredId: string | null = initialVaultId || null;
+      if (!preferredId) {
+        try {
+          preferredId = localStorage.getItem(ACTIVE_VAULT_PREF_KEY);
+        } catch {
+          preferredId = null;
         }
-      } else {
-        setMode('needs-permission');
+      }
+      const chosenId =
+        savedEntries.find((e) => e.id === preferredId)?.id || savedEntries[0].id;
+
+      const initialStates: Record<string, VaultInstanceState> = {};
+      const grantedEntries: StoredVaultEntry[] = [];
+
+      for (const entry of savedEntries) {
+        const perm = capabilities.canUseLiveFS
+          ? await queryVaultPermission(entry.handle)
+          : 'prompt';
+        if (cancelled) return;
+
+        initialStates[entry.id] = {
+          id: entry.id,
+          name: entry.name || entry.handle.name,
+          mode: perm === 'granted' ? 'live-fs' : 'needs-permission',
+          rootHandle: entry.handle,
+          fileHandles: {},
+          extraFolders: [],
+          tree: [],
+          notePaths: [],
+          notesByPath: {},
+          activeNotePath: entry.id === chosenId ? initialNotePath : null,
+          addedAt: entry.addedAt,
+          lastOpenedAt: entry.lastOpenedAt,
+        };
+
+        if (perm === 'granted') {
+          grantedEntries.push(entry);
+        }
+      }
+
+      commitVaultStates(() => initialStates);
+      setActiveVault(chosenId);
+
+      // Scan active granted vault first, then remaining granted vaults
+      const orderedGranted = [
+        ...grantedEntries.filter((e) => e.id === chosenId),
+        ...grantedEntries.filter((e) => e.id !== chosenId),
+      ];
+      for (const entry of orderedGranted) {
+        if (cancelled) return;
+        await openAndScanRootHandle(
+          entry.id,
+          entry.handle,
+          entry.id === chosenId ? initialNotePath : null,
+          entry.addedAt
+        );
       }
     })();
     return () => {
       cancelled = true;
     };
-    // Run once on initial mount
+    // Run once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -310,11 +515,45 @@ export function useObsidianVault({
     setError(null);
     try {
       const handle = await pickLocalObsidianVault();
-      await saveVaultHandleToIDB(handle);
-      const ok = await openAndScanRootHandle(handle, null);
+      const existingVaults = Object.values(vaultStatesRef.current);
+
+      let matchedId: string | null = null;
+      for (const existing of existingVaults) {
+        if (
+          existing.rootHandle &&
+          (await isSameDirectoryHandle(existing.rootHandle, handle))
+        ) {
+          matchedId = existing.id;
+          break;
+        }
+      }
+
+      const now = Date.now();
+      const vaultId =
+        matchedId ||
+        `vault_${now}_${Math.random().toString(36).slice(2, 6)}`;
+      const addedAt =
+        (matchedId && vaultStatesRef.current[matchedId]?.addedAt) || now;
+
+      await saveVaultEntryToIDB({
+        id: vaultId,
+        name: handle.name,
+        handle,
+        addedAt,
+        lastOpenedAt: now,
+      });
+
+      setActiveVault(vaultId);
+      const ok = await openAndScanRootHandle(vaultId, handle, null, addedAt);
       if (ok) {
-        onNotify?.(`Connected Obsidian vault "${handle.name}"`);
-        onLogActivity?.(handle.name, 'Connected local Obsidian vault');
+        onNotify?.(
+          matchedId
+            ? `Refreshed Obsidian vault "${handle.name}"`
+            : `Connected Obsidian vault "${handle.name}"`
+        );
+        if (!matchedId) {
+          onLogActivity?.(handle.name, 'Connected local Obsidian vault');
+        }
       }
       return ok;
     } catch (err) {
@@ -323,7 +562,7 @@ export function useObsidianVault({
       }
       if (err instanceof DOMException && err.name === 'SecurityError') {
         setError(
-          'Direct folder access is restricted inside an embedded preview frame. Open Folio in a full browser tab for live disk writes, or use "Open Folder (Import Mode)" below right now.'
+          'Direct folder access is restricted inside an embedded preview frame. Open Folio in a full browser tab for live disk writes, or use "Import folder" below right now.'
         );
         return false;
       }
@@ -334,40 +573,61 @@ export function useObsidianVault({
       );
       return false;
     }
-  }, [onLogActivity, onNotify, openAndScanRootHandle]);
+  }, [onLogActivity, onNotify, openAndScanRootHandle, setActiveVault]);
 
-  const reconnectSavedVault = useCallback(async (): Promise<boolean> => {
-    setError(null);
-    const saved = rootHandleRef.current || (await loadVaultHandleFromIDB());
-    if (!saved) {
-      return connectLiveVault();
-    }
-    try {
-      const granted = await requestVaultPermission(saved);
-      if (!granted) {
+  const reconnectSavedVault = useCallback(
+    async (vaultId?: string): Promise<boolean> => {
+      setError(null);
+      const targetId = vaultId || activeVaultIdRef.current;
+      const targetVault = targetId ? vaultStatesRef.current[targetId] : null;
+      const savedHandle = targetVault?.rootHandle;
+
+      if (!targetId || !savedHandle) {
+        return connectLiveVault();
+      }
+
+      try {
+        const granted = await requestVaultPermission(savedHandle);
+        if (!granted) {
+          setError(
+            'Folder write permission was not granted. Click Reconnect to try again or select another vault folder.'
+          );
+          return false;
+        }
+        const now = Date.now();
+        await saveVaultEntryToIDB({
+          id: targetId,
+          name: savedHandle.name,
+          handle: savedHandle,
+          addedAt: targetVault.addedAt,
+          lastOpenedAt: now,
+        });
+        setActiveVault(targetId);
+        const ok = await openAndScanRootHandle(
+          targetId,
+          savedHandle,
+          targetVault.activeNotePath,
+          targetVault.addedAt
+        );
+        if (ok) {
+          onNotify?.(`Reconnected "${savedHandle.name}"`);
+        }
+        return ok;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'SecurityError') {
+          setError(
+            'Browser blocked direct disk access in this embedded frame. Open Folio in a standalone browser tab to reconnect live disk sync, or use Import Mode below.'
+          );
+          return false;
+        }
         setError(
-          'Folder write permission was not granted. Click Reconnect to try again or select another vault folder.'
+          err instanceof Error ? err.message : 'Failed to reconnect vault.'
         );
         return false;
       }
-      const ok = await openAndScanRootHandle(saved, activeNotePath);
-      if (ok) {
-        onNotify?.(`Reconnected "${saved.name}"`);
-      }
-      return ok;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'SecurityError') {
-        setError(
-          'Browser blocked direct disk access in this embedded frame. Open Folio in a standalone browser tab to reconnect live disk sync, or use Import Mode below.'
-        );
-        return false;
-      }
-      setError(
-        err instanceof Error ? err.message : 'Failed to reconnect vault.'
-      );
-      return false;
-    }
-  }, [activeNotePath, connectLiveVault, onNotify, openAndScanRootHandle]);
+    },
+    [connectLiveVault, onNotify, openAndScanRootHandle, setActiveVault]
+  );
 
   const importFallbackFolder = useCallback(
     async (files: FileList) => {
@@ -375,21 +635,43 @@ export function useObsidianVault({
       setError(null);
       try {
         const imported = await importObsidianVaultFromFileList(files);
-        rootHandleRef.current = null;
-        fileHandlesRef.current = {};
-        extraFoldersRef.current = [];
-        setVaultName(imported.vaultName);
-        setTree(imported.tree);
-        setNotePaths(imported.notePaths);
-        setNotesByPath(imported.notesByPath);
-        setMode('fallback-import');
-        modeRef.current = 'fallback-import';
+        const now = Date.now();
+        const existingMatch = Object.values(vaultStatesRef.current).find(
+          (v) =>
+            v.mode === 'fallback-import' &&
+            v.name.toLowerCase() === imported.vaultName.toLowerCase()
+        );
+        const vaultId =
+          existingMatch?.id ||
+          `import_${now}_${Math.random().toString(36).slice(2, 6)}`;
 
         const firstNote =
-          (activeNotePath && imported.notesByPath[activeNotePath]
-            ? activeNotePath
+          (existingMatch?.activeNotePath &&
+          imported.notesByPath[existingMatch.activeNotePath]
+            ? existingMatch.activeNotePath
             : imported.notePaths[0]) || null;
-        setActiveNotePath(firstNote);
+
+        const nextVault: VaultInstanceState = {
+          id: vaultId,
+          name: imported.vaultName,
+          mode: 'fallback-import',
+          rootHandle: null,
+          fileHandles: {},
+          extraFolders: [],
+          tree: imported.tree,
+          notePaths: imported.notePaths,
+          notesByPath: imported.notesByPath,
+          activeNotePath: firstNote,
+          addedAt: existingMatch?.addedAt ?? now,
+          lastOpenedAt: now,
+        };
+
+        commitVaultStates((prev) => ({ ...prev, [vaultId]: nextVault }));
+        setActiveVault(vaultId);
+        if (firstNote) {
+          ensureOrReplaceTab(vaultId, firstNote, 'new-tab');
+        }
+
         onNotify?.(
           `Loaded ${imported.notePaths.length} note${
             imported.notePaths.length === 1 ? '' : 's'
@@ -409,100 +691,320 @@ export function useObsidianVault({
         setIsScanning(false);
       }
     },
-    [activeNotePath, onLogActivity, onNotify]
+    [commitVaultStates, ensureOrReplaceTab, onLogActivity, onNotify, setActiveVault]
   );
 
-  const disconnectVault = useCallback(async () => {
-    Object.values(autoSaveTimersRef.current).forEach((timerId) =>
-      window.clearTimeout(timerId)
-    );
-    autoSaveTimersRef.current = {};
-    rootHandleRef.current = null;
-    fileHandlesRef.current = {};
-    extraFoldersRef.current = [];
-    await clearVaultHandleFromIDB();
-    setMode('disconnected');
-    setVaultName(null);
-    setTree([]);
-    setNotePaths([]);
-    setNotesByPath({});
-    setActiveNotePath(null);
-    setError(null);
-    onNotify?.('Disconnected Obsidian vault');
-  }, [onNotify]);
+  const switchVault = useCallback(
+    async (vaultId: string) => {
+      const target = vaultStatesRef.current[vaultId];
+      if (!target) return;
+      setError(null);
+      setActiveVault(vaultId);
 
-  const refreshVaultFromDisk = useCallback(async () => {
-    if (modeRef.current !== 'live-fs' || !rootHandleRef.current) return;
-    const ok = await openAndScanRootHandle(rootHandleRef.current, activeNotePath);
-    if (ok) {
-      onNotify?.('Refreshed vault from local disk');
-    }
-  }, [activeNotePath, onNotify, openAndScanRootHandle]);
+      const now = Date.now();
+      updateSingleVault(vaultId, (curr) => ({ ...curr, lastOpenedAt: now }));
 
-  const selectNote = useCallback(
-    async (path: string) => {
-      setActiveNotePath(path);
-      if (modeRef.current === 'live-fs') {
-        await loadNoteFromHandle(path, false);
+      if (target.rootHandle) {
+        void saveVaultEntryToIDB({
+          id: target.id,
+          name: target.name,
+          handle: target.rootHandle,
+          addedAt: target.addedAt,
+          lastOpenedAt: now,
+        });
+      }
+
+      if (target.mode === 'needs-permission' && capabilities.canUseLiveFS) {
+        await reconnectSavedVault(vaultId);
+        return;
+      }
+
+      if (target.mode === 'live-fs' && target.activeNotePath) {
+        ensureOrReplaceTab(vaultId, target.activeNotePath, 'new-tab');
+        await loadNoteFromHandle(vaultId, target.activeNotePath, false);
+      } else if (target.activeNotePath) {
+        ensureOrReplaceTab(vaultId, target.activeNotePath, 'new-tab');
       }
     },
-    [loadNoteFromHandle]
+    [
+      capabilities.canUseLiveFS,
+      ensureOrReplaceTab,
+      loadNoteFromHandle,
+      reconnectSavedVault,
+      setActiveVault,
+      updateSingleVault,
+    ]
   );
 
-  const saveNoteNow = useCallback(
-    async (path: string) => {
-      const note = notesRef.current[path];
-      if (!note) return;
+  const disconnectVault = useCallback(
+    async (vaultId?: string) => {
+      const targetId = vaultId || activeVaultIdRef.current;
+      if (!targetId) return;
+      const targetName = vaultStatesRef.current[targetId]?.name;
 
-      if (autoSaveTimersRef.current[path]) {
-        window.clearTimeout(autoSaveTimersRef.current[path]);
-        delete autoSaveTimersRef.current[path];
+      // Cancel pending auto-save timers for this vault
+      const prefix = `${targetId}::`;
+      Object.entries(autoSaveTimersRef.current).forEach(([key, timerId]) => {
+        if (key.startsWith(prefix)) {
+          window.clearTimeout(timerId);
+          delete autoSaveTimersRef.current[key];
+        }
+      });
+
+      await removeVaultEntryFromIDB(targetId);
+
+      const nextMap = { ...vaultStatesRef.current };
+      delete nextMap[targetId];
+      vaultStatesRef.current = nextMap;
+      setVaultStates(nextMap);
+
+      const remainingTabs = openTabsRef.current.filter(
+        (t) => t.vaultId !== targetId
+      );
+      const nextActiveTab =
+        remainingTabs.find((t) => t.id === activeTabIdRef.current)?.id ||
+        remainingTabs[remainingTabs.length - 1]?.id ||
+        null;
+      commitTabs(remainingTabs, nextActiveTab);
+
+      if (activeVaultIdRef.current === targetId) {
+        const remaining = Object.values(nextMap).sort(
+          (a, b) => b.lastOpenedAt - a.lastOpenedAt
+        );
+        setActiveVault(remaining[0]?.id || null);
       }
 
-      if (modeRef.current === 'fallback-import') {
+      setError(null);
+      onNotify?.(
+        targetName
+          ? `Disconnected "${targetName}"`
+          : 'Disconnected Obsidian vault'
+      );
+    },
+    [onNotify, setActiveVault]
+  );
+
+  const refreshVaultFromDisk = useCallback(async () => {
+    const vaultId = activeVaultIdRef.current;
+    if (!vaultId) return;
+    const curr = vaultStatesRef.current[vaultId];
+    if (!curr || curr.mode !== 'live-fs' || !curr.rootHandle) return;
+    const ok = await openAndScanRootHandle(
+      vaultId,
+      curr.rootHandle,
+      curr.activeNotePath,
+      curr.addedAt
+    );
+    if (ok) {
+      onNotify?.(`Refreshed "${curr.name}" from disk`);
+    }
+  }, [onNotify, openAndScanRootHandle]);
+
+  const selectNote = useCallback(
+    async (path: string, vaultId?: string) => {
+      const targetVaultId = vaultId || activeVaultIdRef.current;
+      if (!targetVaultId) return;
+      const targetVault = vaultStatesRef.current[targetVaultId];
+      if (!targetVault) return;
+
+      if (targetVaultId !== activeVaultIdRef.current) {
+        setActiveVault(targetVaultId);
+      }
+      ensureOrReplaceTab(targetVaultId, path, 'replace');
+      updateSingleVault(targetVaultId, (curr) => ({
+        ...curr,
+        activeNotePath: path,
+        lastOpenedAt: Date.now(),
+      }));
+      if (targetVault.mode === 'live-fs') {
+        await loadNoteFromHandle(targetVaultId, path, false);
+      }
+    },
+    [ensureOrReplaceTab, loadNoteFromHandle, setActiveVault, updateSingleVault]
+  );
+
+  const openNoteInNewTab = useCallback(
+    async (path: string, vaultId?: string) => {
+      const targetVaultId = vaultId || activeVaultIdRef.current;
+      if (!targetVaultId) return;
+      const targetVault = vaultStatesRef.current[targetVaultId];
+      if (!targetVault) return;
+
+      if (targetVaultId !== activeVaultIdRef.current) {
+        setActiveVault(targetVaultId);
+      }
+      ensureOrReplaceTab(targetVaultId, path, 'new-tab');
+      updateSingleVault(targetVaultId, (curr) => ({
+        ...curr,
+        activeNotePath: path,
+        lastOpenedAt: Date.now(),
+      }));
+      if (targetVault.mode === 'live-fs') {
+        await loadNoteFromHandle(targetVaultId, path, false);
+      }
+    },
+    [ensureOrReplaceTab, loadNoteFromHandle, setActiveVault, updateSingleVault]
+  );
+
+  const activateTab = useCallback(
+    async (tabId: string) => {
+      const tab = openTabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return;
+      const targetVault = vaultStatesRef.current[tab.vaultId];
+      if (!targetVault) return;
+
+      commitTabs(openTabsRef.current, tab.id);
+      if (tab.vaultId !== activeVaultIdRef.current) {
+        setActiveVault(tab.vaultId);
+      }
+      updateSingleVault(tab.vaultId, (curr) => ({
+        ...curr,
+        activeNotePath: tab.path,
+        lastOpenedAt: Date.now(),
+      }));
+      if (targetVault.mode === 'live-fs') {
+        await loadNoteFromHandle(tab.vaultId, tab.path, false);
+      }
+    },
+    [commitTabs, loadNoteFromHandle, setActiveVault, updateSingleVault]
+  );
+
+  const closeTab = useCallback(
+    (tabId: string) => {
+      const idx = openTabsRef.current.findIndex((t) => t.id === tabId);
+      if (idx === -1) return;
+      const nextTabs = openTabsRef.current.filter((t) => t.id !== tabId);
+
+      if (activeTabIdRef.current !== tabId) {
+        commitTabs(nextTabs, activeTabIdRef.current);
+        return;
+      }
+
+      const fallbackTab =
+        nextTabs[Math.min(idx, nextTabs.length - 1)] || null;
+      commitTabs(nextTabs, fallbackTab ? fallbackTab.id : null);
+
+      if (fallbackTab) {
+        if (fallbackTab.vaultId !== activeVaultIdRef.current) {
+          setActiveVault(fallbackTab.vaultId);
+        }
+        updateSingleVault(fallbackTab.vaultId, (curr) => ({
+          ...curr,
+          activeNotePath: fallbackTab.path,
+        }));
+        const targetVault = vaultStatesRef.current[fallbackTab.vaultId];
+        if (targetVault?.mode === 'live-fs') {
+          void loadNoteFromHandle(fallbackTab.vaultId, fallbackTab.path, false);
+        }
+      } else if (activeVaultIdRef.current) {
+        updateSingleVault(activeVaultIdRef.current, (curr) => ({
+          ...curr,
+          activeNotePath: null,
+        }));
+      }
+    },
+    [commitTabs, loadNoteFromHandle, setActiveVault, updateSingleVault]
+  );
+
+  const deselectNote = useCallback(() => {
+    const vaultId = activeVaultIdRef.current;
+    commitTabs(openTabsRef.current, null);
+    if (!vaultId) return;
+    updateSingleVault(vaultId, (curr) => ({
+      ...curr,
+      activeNotePath: null,
+    }));
+  }, [commitTabs, updateSingleVault]);
+
+  const saveNoteNow = useCallback(
+    async (path: string, explicitVaultId?: string) => {
+      const vaultId = explicitVaultId || activeVaultIdRef.current;
+      if (!vaultId) return;
+      const vault = vaultStatesRef.current[vaultId];
+      const note = vault?.notesByPath[path];
+      if (!vault || !note) return;
+
+      const timerKey = makeTimerKey(vaultId, path);
+      if (autoSaveTimersRef.current[timerKey]) {
+        window.clearTimeout(autoSaveTimersRef.current[timerKey]);
+        delete autoSaveTimersRef.current[timerKey];
+      }
+
+      if (vault.mode === 'fallback-import') {
         downloadMarkdownFile(note.title, note.rawMarkdown);
         const nowIso = new Date().toISOString();
-        setNotesByPath((prev) =>
-          prev[path]
-            ? { ...prev, [path]: { ...prev[path], dirty: false, lastSavedAt: nowIso } }
-            : prev
+        updateSingleVault(vaultId, (curr) =>
+          curr.notesByPath[path]
+            ? {
+                ...curr,
+                notesByPath: {
+                  ...curr.notesByPath,
+                  [path]: {
+                    ...curr.notesByPath[path],
+                    dirty: false,
+                    lastSavedAt: nowIso,
+                  },
+                },
+              }
+            : curr
         );
         onNotify?.(`Downloaded "${note.title}.md"`);
         return;
       }
 
-      const handle = fileHandlesRef.current[path];
+      const handle = vault.fileHandles[path];
       if (!handle) {
-        setError(`File handle not found for "${path}". Try refreshing the vault.`);
+        setError(
+          `File handle not found for "${path}". Try refreshing the vault.`
+        );
         return;
       }
 
-      setNotesByPath((prev) =>
-        prev[path] ? { ...prev, [path]: { ...prev[path], isSaving: true } } : prev
+      updateSingleVault(vaultId, (curr) =>
+        curr.notesByPath[path]
+          ? {
+              ...curr,
+              notesByPath: {
+                ...curr.notesByPath,
+                [path]: { ...curr.notesByPath[path], isSaving: true },
+              },
+            }
+          : curr
       );
 
       try {
         const snapshotRaw = note.rawMarkdown;
         const updatedMtime = await writeMarkdownToHandle(handle, snapshotRaw);
         const nowIso = new Date().toISOString();
-        setNotesByPath((prev) => {
-          const curr = prev[path];
-          if (!curr) return prev;
-          const stillMatches = curr.rawMarkdown === snapshotRaw;
+        updateSingleVault(vaultId, (curr) => {
+          const currentNote = curr.notesByPath[path];
+          if (!currentNote) return curr;
+          const stillMatches = currentNote.rawMarkdown === snapshotRaw;
           return {
-            ...prev,
-            [path]: {
-              ...curr,
-              isSaving: false,
-              dirty: stillMatches ? false : curr.dirty,
-              lastSavedAt: nowIso,
-              lastModified: updatedMtime,
+            ...curr,
+            notesByPath: {
+              ...curr.notesByPath,
+              [path]: {
+                ...currentNote,
+                isSaving: false,
+                dirty: stillMatches ? false : currentNote.dirty,
+                lastSavedAt: nowIso,
+                lastModified: updatedMtime,
+              },
             },
           };
         });
       } catch (err) {
-        setNotesByPath((prev) =>
-          prev[path] ? { ...prev, [path]: { ...prev[path], isSaving: false } } : prev
+        updateSingleVault(vaultId, (curr) =>
+          curr.notesByPath[path]
+            ? {
+                ...curr,
+                notesByPath: {
+                  ...curr.notesByPath,
+                  [path]: { ...curr.notesByPath[path], isSaving: false },
+                },
+              }
+            : curr
         );
         setError(
           err instanceof Error
@@ -511,18 +1013,20 @@ export function useObsidianVault({
         );
       }
     },
-    [onNotify]
+    [onNotify, updateSingleVault]
   );
 
   const scheduleAutoSave = useCallback(
-    (path: string) => {
-      if (!autoSave || modeRef.current !== 'live-fs') return;
-      if (autoSaveTimersRef.current[path]) {
-        window.clearTimeout(autoSaveTimersRef.current[path]);
+    (vaultId: string, path: string) => {
+      const vault = vaultStatesRef.current[vaultId];
+      if (!autoSave || !vault || vault.mode !== 'live-fs') return;
+      const timerKey = makeTimerKey(vaultId, path);
+      if (autoSaveTimersRef.current[timerKey]) {
+        window.clearTimeout(autoSaveTimersRef.current[timerKey]);
       }
-      autoSaveTimersRef.current[path] = window.setTimeout(() => {
-        delete autoSaveTimersRef.current[path];
-        void saveNoteNow(path);
+      autoSaveTimersRef.current[timerKey] = window.setTimeout(() => {
+        delete autoSaveTimersRef.current[timerKey];
+        void saveNoteNow(path, vaultId);
       }, 700);
     },
     [autoSave, saveNoteNow]
@@ -539,51 +1043,74 @@ export function useObsidianVault({
 
   const updateNoteBlocks = useCallback(
     (path: string, nextBlocks: DocBlock[]) => {
-      setNotesByPath((prev) => {
-        const curr = prev[path];
-        if (!curr) return prev;
-        const nextRaw = blocksToMarkdown(nextBlocks, curr.frontmatter);
-        const rebuilt = buildNoteRecordFromMarkdown(path, nextRaw, curr.lastModified, {
-          dirty: true,
-          lastSavedAt: curr.lastSavedAt,
-        });
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      updateSingleVault(vaultId, (curr) => {
+        const note = curr.notesByPath[path];
+        if (!note) return curr;
+        const nextRaw = blocksToMarkdown(nextBlocks, note.frontmatter);
+        const rebuilt = buildNoteRecordFromMarkdown(
+          path,
+          nextRaw,
+          note.lastModified,
+          {
+            dirty: true,
+            lastSavedAt: note.lastSavedAt,
+          }
+        );
         return {
-          ...prev,
-          [path]: {
-            ...rebuilt,
-            // Preserve live block IDs so cursor/focus in BlockEditor never jumps
-            blocks: nextBlocks,
+          ...curr,
+          notesByPath: {
+            ...curr.notesByPath,
+            [path]: {
+              ...rebuilt,
+              // Preserve live block IDs so cursor/focus in BlockEditor never jumps
+              blocks: nextBlocks,
+            },
           },
         };
       });
-      scheduleAutoSave(path);
+      scheduleAutoSave(vaultId, path);
     },
-    [scheduleAutoSave]
+    [scheduleAutoSave, updateSingleVault]
   );
 
   const updateNoteRawMarkdown = useCallback(
     (path: string, nextRaw: string) => {
-      setNotesByPath((prev) => {
-        const curr = prev[path];
-        if (!curr) return prev;
-        const rebuilt = buildNoteRecordFromMarkdown(path, nextRaw, curr.lastModified, {
-          dirty: true,
-          lastSavedAt: curr.lastSavedAt,
-        });
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      updateSingleVault(vaultId, (curr) => {
+        const note = curr.notesByPath[path];
+        if (!note) return curr;
+        const rebuilt = buildNoteRecordFromMarkdown(
+          path,
+          nextRaw,
+          note.lastModified,
+          {
+            dirty: true,
+            lastSavedAt: note.lastSavedAt,
+          }
+        );
         return {
-          ...prev,
-          [path]: rebuilt,
+          ...curr,
+          notesByPath: {
+            ...curr.notesByPath,
+            [path]: rebuilt,
+          },
         };
       });
-      scheduleAutoSave(path);
+      scheduleAutoSave(vaultId, path);
     },
-    [scheduleAutoSave]
+    [scheduleAutoSave, updateSingleVault]
   );
 
   const reloadNoteFromDisk = useCallback(
     async (path: string) => {
-      if (modeRef.current !== 'live-fs') return;
-      const reloaded = await loadNoteFromHandle(path, true);
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr || curr.mode !== 'live-fs') return;
+      const reloaded = await loadNoteFromHandle(vaultId, path, true);
       if (reloaded) {
         onNotify?.(`Reloaded "${reloaded.title}" from disk`);
       }
@@ -593,48 +1120,59 @@ export function useObsidianVault({
 
   const createNote = useCallback(
     async (folderPath: string, name: string): Promise<string | null> => {
-      const cleanBase = sanitizeFileName(name);
-      if (!cleanBase) return null;
-      const cleanFolder = folderPath.replace(/^\/+|\/+$/g, '');
-      const targetPath = cleanFolder
-        ? `${cleanFolder}/${cleanBase}.md`
-        : `${cleanBase}.md`;
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return null;
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr) return null;
 
-      if (notesRef.current[targetPath] || fileHandlesRef.current[targetPath]) {
-        setActiveNotePath(targetPath);
-        if (modeRef.current === 'live-fs') {
-          await loadNoteFromHandle(targetPath, false);
+      const parsed = parseNestedNoteInput(folderPath, name);
+      if (!parsed.noteName) return null;
+
+      const targetPath = parsed.folderPath
+        ? `${parsed.folderPath}/${parsed.noteName}.md`
+        : `${parsed.noteName}.md`;
+
+      if (curr.notesByPath[targetPath] || curr.fileHandles[targetPath]) {
+        updateSingleVault(vaultId, (v) => ({ ...v, activeNotePath: targetPath }));
+        if (curr.mode === 'live-fs') {
+          await loadNoteFromHandle(vaultId, targetPath, false);
         }
+        onNotify?.(`Opened existing note "${targetPath}"`);
         return targetPath;
       }
 
-      // Blank note by default (no dummy content)
       const initialContent = '';
       const now = Date.now();
 
-      if (modeRef.current === 'live-fs' && rootHandleRef.current) {
+      if (curr.mode === 'live-fs' && curr.rootHandle) {
         try {
           const created = await createNoteOnDisk(
-            rootHandleRef.current,
-            cleanFolder,
-            cleanBase,
+            curr.rootHandle,
+            parsed.folderPath,
+            parsed.noteName,
             initialContent
           );
-          fileHandlesRef.current[created.path] = created.fileHandle;
           const record = buildNoteRecordFromMarkdown(
             created.path,
             initialContent,
             created.lastModified,
-            { dirty: false, lastSavedAt: new Date(created.lastModified).toISOString() }
+            {
+              dirty: false,
+              lastSavedAt: new Date(created.lastModified).toISOString(),
+            }
           );
-          setNotesByPath((prev) => ({ ...prev, [created.path]: record }));
-          const scanned = await scanVaultDirectoryHandle(rootHandleRef.current);
-          fileHandlesRef.current = scanned.fileHandles;
-          setTree(scanned.tree);
-          setNotePaths(scanned.notePaths);
-          setActiveNotePath(created.path);
+          const scanned = await scanVaultDirectoryHandle(curr.rootHandle);
+          updateSingleVault(vaultId, (v) => ({
+            ...v,
+            fileHandles: scanned.fileHandles,
+            tree: scanned.tree,
+            notePaths: scanned.notePaths,
+            notesByPath: { ...v.notesByPath, [created.path]: record },
+            activeNotePath: created.path,
+          }));
+          ensureOrReplaceTab(vaultId, created.path, 'new-tab');
           onNotify?.(`Created "${created.path}"`);
-          onLogActivity?.(vaultName || 'Obsidian', `Created note "${created.path}"`);
+          onLogActivity?.(curr.name || 'Obsidian', `Created note "${created.path}"`);
           return created.path;
         } catch (err) {
           setError(
@@ -649,94 +1187,143 @@ export function useObsidianVault({
         dirty: true,
         lastSavedAt: null,
       });
-      const nextNotes = { ...notesRef.current, [targetPath]: record };
-      const nextPaths = Array.from(new Set([...notePaths, targetPath])).sort((a, b) =>
-        a.localeCompare(b, undefined, { sensitivity: 'base' })
-      );
-      setNotesByPath(nextNotes);
-      setNotePaths(nextPaths);
-      setTree(buildVaultTreeFromPaths(nextPaths, extraFoldersRef.current));
-      setActiveNotePath(targetPath);
+      updateSingleVault(vaultId, (v) => {
+        const nextPaths = Array.from(new Set([...v.notePaths, targetPath])).sort(
+          (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })
+        );
+        const nextFolders = parsed.folderPath
+          ? Array.from(new Set([...v.extraFolders, parsed.folderPath]))
+          : v.extraFolders;
+        return {
+          ...v,
+          extraFolders: nextFolders,
+          notePaths: nextPaths,
+          notesByPath: { ...v.notesByPath, [targetPath]: record },
+          tree: buildVaultTreeFromPaths(nextPaths, nextFolders),
+          activeNotePath: targetPath,
+        };
+      });
+      ensureOrReplaceTab(vaultId, targetPath, 'new-tab');
       onNotify?.(`Created "${targetPath}"`);
       return targetPath;
     },
-    [loadNoteFromHandle, notePaths, onLogActivity, onNotify, vaultName]
+    [ensureOrReplaceTab, loadNoteFromHandle, onLogActivity, onNotify, updateSingleVault]
   );
 
   const createFolder = useCallback(
-    async (parentFolderPath: string, name: string) => {
-      const cleanName = sanitizeFileName(name);
-      if (!cleanName) return;
-      const cleanParent = parentFolderPath.replace(/^\/+|\/+$/g, '');
-      const relPath = cleanParent ? `${cleanParent}/${cleanName}` : cleanName;
+    async (parentFolderPath: string, name: string): Promise<string | null> => {
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return null;
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr) return null;
 
-      if (modeRef.current === 'live-fs' && rootHandleRef.current) {
+      const cleanParent = parentFolderPath.replace(/^\/+|\/+$/g, '');
+      const segments = name
+        .replace(/\\/g, '/')
+        .split('/')
+        .map(sanitizeFolderSegment)
+        .filter((s) => s && s !== '.' && s !== '..');
+      if (segments.length === 0) return null;
+
+      const relPath = [
+        ...(cleanParent ? cleanParent.split('/').filter(Boolean) : []),
+        ...segments,
+      ].join('/');
+
+      if (curr.mode === 'live-fs' && curr.rootHandle) {
         try {
-          await createFolderOnDisk(rootHandleRef.current, cleanParent, cleanName);
-          const scanned = await scanVaultDirectoryHandle(rootHandleRef.current);
-          fileHandlesRef.current = scanned.fileHandles;
-          setTree(scanned.tree);
-          setNotePaths(scanned.notePaths);
+          let runningParent = cleanParent;
+          for (const seg of segments) {
+            await createFolderOnDisk(curr.rootHandle, runningParent, seg);
+            runningParent = runningParent ? `${runningParent}/${seg}` : seg;
+          }
+          const scanned = await scanVaultDirectoryHandle(curr.rootHandle);
+          updateSingleVault(vaultId, (v) => ({
+            ...v,
+            fileHandles: scanned.fileHandles,
+            tree: scanned.tree,
+            notePaths: scanned.notePaths,
+          }));
           onNotify?.(`Created folder "${relPath}"`);
+          return relPath;
         } catch (err) {
           setError(
             err instanceof Error ? err.message : 'Failed to create folder on disk.'
           );
+          return null;
         }
-        return;
       }
 
-      extraFoldersRef.current = Array.from(
-        new Set([...extraFoldersRef.current, relPath])
-      );
-      setTree(buildVaultTreeFromPaths(notePaths, extraFoldersRef.current));
+      updateSingleVault(vaultId, (v) => {
+        const nextFolders = Array.from(new Set([...v.extraFolders, relPath]));
+        return {
+          ...v,
+          extraFolders: nextFolders,
+          tree: buildVaultTreeFromPaths(v.notePaths, nextFolders),
+        };
+      });
       onNotify?.(`Created folder "${relPath}"`);
+      return relPath;
     },
-    [notePaths, onNotify]
+    [onNotify, updateSingleVault]
   );
 
   const renameNote = useCallback(
     async (oldPath: string, newBaseName: string): Promise<string | null> => {
-      const cleanBase = sanitizeFileName(newBaseName);
-      if (!cleanBase) return null;
-      const existing = notesRef.current[oldPath];
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return null;
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr) return null;
+
+      const parsed = parseNestedNoteInput(getParentFolderPath(oldPath), newBaseName);
+      if (!parsed.noteName) return null;
+      const existing = curr.notesByPath[oldPath];
       const currentContent = existing?.rawMarkdown ?? '';
       const parent = getParentFolderPath(oldPath);
-      const nextPath = parent ? `${parent}/${cleanBase}.md` : `${cleanBase}.md`;
+      const nextPath = parent
+        ? `${parent}/${parsed.noteName}.md`
+        : `${parsed.noteName}.md`;
       if (nextPath === oldPath) return oldPath;
 
-      if (modeRef.current === 'live-fs' && rootHandleRef.current) {
+      if (curr.mode === 'live-fs' && curr.rootHandle) {
         try {
           const renamed = await renameNoteOnDisk(
-            rootHandleRef.current,
+            curr.rootHandle,
             oldPath,
-            cleanBase,
+            parsed.noteName,
             currentContent
           );
-          delete fileHandlesRef.current[oldPath];
-          fileHandlesRef.current[renamed.newPath] = renamed.fileHandle;
-
           const updatedRecord = buildNoteRecordFromMarkdown(
             renamed.newPath,
             currentContent,
             renamed.lastModified,
-            { dirty: false, lastSavedAt: new Date(renamed.lastModified).toISOString() }
+            {
+              dirty: false,
+              lastSavedAt: new Date(renamed.lastModified).toISOString(),
+            }
           );
-          setNotesByPath((prev) => {
-            const copy = { ...prev };
-            delete copy[oldPath];
-            copy[renamed.newPath] = updatedRecord;
-            return copy;
+          const scanned = await scanVaultDirectoryHandle(curr.rootHandle);
+          updateSingleVault(vaultId, (v) => {
+            const nextNotes = { ...v.notesByPath };
+            delete nextNotes[oldPath];
+            nextNotes[renamed.newPath] = updatedRecord;
+            return {
+              ...v,
+              fileHandles: scanned.fileHandles,
+              tree: scanned.tree,
+              notePaths: scanned.notePaths,
+              notesByPath: nextNotes,
+              activeNotePath:
+                v.activeNotePath === oldPath ? renamed.newPath : v.activeNotePath,
+            };
           });
-
-          const scanned = await scanVaultDirectoryHandle(rootHandleRef.current);
-          fileHandlesRef.current = scanned.fileHandles;
-          setTree(scanned.tree);
-          setNotePaths(scanned.notePaths);
-          if (activeNotePath === oldPath) {
-            setActiveNotePath(renamed.newPath);
-          }
-          onNotify?.(`Renamed to "${cleanBase}.md"`);
+          const updatedTabs = openTabsRef.current.map((t) =>
+            t.vaultId === vaultId && t.path === oldPath
+              ? { ...t, path: renamed.newPath }
+              : t
+          );
+          commitTabs(updatedTabs, activeTabIdRef.current);
+          onNotify?.(`Renamed to "${parsed.noteName}.md"`);
           return renamed.newPath;
         } catch (err) {
           setError(
@@ -753,48 +1340,71 @@ export function useObsidianVault({
         Date.now(),
         { dirty: true, lastSavedAt: existing?.lastSavedAt ?? null }
       );
-      const nextPaths = notePaths
-        .map((p) => (p === oldPath ? nextPath : p))
-        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-      setNotesByPath((prev) => {
-        const copy = { ...prev };
-        delete copy[oldPath];
-        copy[nextPath] = updatedRecord;
-        return copy;
+      updateSingleVault(vaultId, (v) => {
+        const nextPaths = v.notePaths
+          .map((p) => (p === oldPath ? nextPath : p))
+          .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+        const nextNotes = { ...v.notesByPath };
+        delete nextNotes[oldPath];
+        nextNotes[nextPath] = updatedRecord;
+        return {
+          ...v,
+          notePaths: nextPaths,
+          notesByPath: nextNotes,
+          tree: buildVaultTreeFromPaths(nextPaths, v.extraFolders),
+          activeNotePath:
+            v.activeNotePath === oldPath ? nextPath : v.activeNotePath,
+        };
       });
-      setNotePaths(nextPaths);
-      setTree(buildVaultTreeFromPaths(nextPaths, extraFoldersRef.current));
-      if (activeNotePath === oldPath) {
-        setActiveNotePath(nextPath);
-      }
-      onNotify?.(`Renamed to "${cleanBase}.md"`);
+      const updatedTabs = openTabsRef.current.map((t) =>
+        t.vaultId === vaultId && t.path === oldPath
+          ? { ...t, path: nextPath }
+          : t
+      );
+      commitTabs(updatedTabs, activeTabIdRef.current);
+      onNotify?.(`Renamed to "${parsed.noteName}.md"`);
       return nextPath;
     },
-    [activeNotePath, notePaths, onNotify]
+    [commitTabs, onNotify, updateSingleVault]
   );
 
   const deleteNote = useCallback(
     async (path: string) => {
-      if (autoSaveTimersRef.current[path]) {
-        window.clearTimeout(autoSaveTimersRef.current[path]);
-        delete autoSaveTimersRef.current[path];
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr) return;
+
+      const timerKey = makeTimerKey(vaultId, path);
+      if (autoSaveTimersRef.current[timerKey]) {
+        window.clearTimeout(autoSaveTimersRef.current[timerKey]);
+        delete autoSaveTimersRef.current[timerKey];
       }
 
-      if (modeRef.current === 'live-fs' && rootHandleRef.current) {
+      if (curr.mode === 'live-fs' && curr.rootHandle) {
         try {
-          await deleteNoteOnDisk(rootHandleRef.current, path);
-          delete fileHandlesRef.current[path];
-          const scanned = await scanVaultDirectoryHandle(rootHandleRef.current);
-          fileHandlesRef.current = scanned.fileHandles;
-          setTree(scanned.tree);
-          setNotePaths(scanned.notePaths);
-          setNotesByPath((prev) => {
-            const copy = { ...prev };
-            delete copy[path];
-            return copy;
+          await deleteNoteOnDisk(curr.rootHandle, path);
+          const scanned = await scanVaultDirectoryHandle(curr.rootHandle);
+          updateSingleVault(vaultId, (v) => {
+            const nextNotes = { ...v.notesByPath };
+            delete nextNotes[path];
+            return {
+              ...v,
+              fileHandles: scanned.fileHandles,
+              tree: scanned.tree,
+              notePaths: scanned.notePaths,
+              notesByPath: nextNotes,
+              activeNotePath:
+                v.activeNotePath === path
+                  ? scanned.notePaths[0] || null
+                  : v.activeNotePath,
+            };
           });
-          if (activeNotePath === path) {
-            setActiveNotePath(scanned.notePaths[0] || null);
+          const closingTab = openTabsRef.current.find(
+            (t) => t.vaultId === vaultId && t.path === path
+          );
+          if (closingTab) {
+            closeTab(closingTab.id);
           }
           onNotify?.(`Deleted "${getNoteBaseName(path)}.md"`);
         } catch (err) {
@@ -805,31 +1415,51 @@ export function useObsidianVault({
         return;
       }
 
-      const nextPaths = notePaths.filter((p) => p !== path);
-      setNotesByPath((prev) => {
-        const copy = { ...prev };
-        delete copy[path];
-        return copy;
+      updateSingleVault(vaultId, (v) => {
+        const nextPaths = v.notePaths.filter((p) => p !== path);
+        const nextNotes = { ...v.notesByPath };
+        delete nextNotes[path];
+        return {
+          ...v,
+          notePaths: nextPaths,
+          notesByPath: nextNotes,
+          tree: buildVaultTreeFromPaths(nextPaths, v.extraFolders),
+          activeNotePath:
+            v.activeNotePath === path ? nextPaths[0] || null : v.activeNotePath,
+        };
       });
-      setNotePaths(nextPaths);
-      setTree(buildVaultTreeFromPaths(nextPaths, extraFoldersRef.current));
-      if (activeNotePath === path) {
-        setActiveNotePath(nextPaths[0] || null);
+      const closingTab = openTabsRef.current.find(
+        (t) => t.vaultId === vaultId && t.path === path
+      );
+      if (closingTab) {
+        closeTab(closingTab.id);
       }
       onNotify?.(`Removed "${getNoteBaseName(path)}.md"`);
     },
-    [activeNotePath, notePaths, onNotify]
+    [closeTab, onNotify, updateSingleVault]
   );
 
   const downloadNote = useCallback(
     (path: string) => {
-      const note = notesRef.current[path];
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      const note = vaultStatesRef.current[vaultId]?.notesByPath[path];
       if (!note) return;
       downloadMarkdownFile(note.title, note.rawMarkdown);
       onNotify?.(`Exported "${note.title}.md"`);
     },
     [onNotify]
   );
+
+  const activeVault = activeVaultId ? vaultStates[activeVaultId] || null : null;
+  const mode: ObsidianConnectionMode = activeVault?.mode || 'disconnected';
+  const vaultName = activeVault?.name || null;
+  const tree = activeVault?.tree || [];
+  const notePaths = activeVault?.notePaths || [];
+  const notesByPath = activeVault?.notesByPath || {};
+  const activeNotePath = activeVault?.activeNotePath || null;
+
+  const folderPaths = useMemo(() => collectFolderPaths(tree), [tree]);
 
   const resolveWikilink = useCallback(
     (target: string): string | null => resolveWikilinkPath(target, notePaths),
@@ -883,19 +1513,68 @@ export function useObsidianVault({
     [notesByPath]
   );
 
+  const vaults = useMemo<ObsidianVaultSummary[]>(() => {
+    return Object.values(vaultStates)
+      .map((v) => ({
+        id: v.id,
+        name: v.name,
+        mode: v.mode,
+        noteCount: v.notePaths.length,
+        folderCount: countFoldersInTree(v.tree),
+        dirtyCount: Object.values(v.notesByPath).filter((n) => n.dirty).length,
+        addedAt: v.addedAt,
+        lastOpenedAt: v.lastOpenedAt,
+      }))
+      .sort((a, b) => a.addedAt - b.addedAt);
+  }, [vaultStates]);
+
+  const totalNoteCount = useMemo(
+    () => vaults.reduce((sum, v) => sum + v.noteCount, 0),
+    [vaults]
+  );
+
+  const totalDirtyCount = useMemo(
+    () => vaults.reduce((sum, v) => sum + v.dirtyCount, 0),
+    [vaults]
+  );
+
   const quickSearchNotes = useMemo<ObsidianQuickSearchNote[]>(() => {
-    return notePaths.map((p) => ({
-      path: p,
-      title: getNoteBaseName(p),
-      folder: getParentFolderPath(p) || vaultName || 'Obsidian Vault',
-      tags: notesByPath[p]?.tags || [],
-    }));
-  }, [notePaths, notesByPath, vaultName]);
+    const all: ObsidianQuickSearchNote[] = [];
+    Object.values(vaultStates).forEach((v) => {
+      v.notePaths.forEach((p) => {
+        all.push({
+          path: p,
+          title: getNoteBaseName(p),
+          folder: getParentFolderPath(p) || v.name || 'Obsidian Vault',
+          tags: v.notesByPath[p]?.tags || [],
+          vaultId: v.id,
+          vaultName: v.name,
+        });
+      });
+    });
+    return all;
+  }, [vaultStates]);
+
+  const getTabNoteMeta = useCallback(
+    (tab: ObsidianOpenTab) => {
+      const targetVault = vaultStates[tab.vaultId];
+      const note = targetVault?.notesByPath[tab.path];
+      return {
+        title: note?.title || getNoteBaseName(tab.path),
+        vaultName: targetVault?.name || 'Vault',
+        dirty: Boolean(note?.dirty),
+      };
+    },
+    [vaultStates]
+  );
 
   return {
+    activeVaultId,
+    vaults,
     mode,
     vaultName,
     tree,
+    folderPaths,
     notePaths,
     notesByPath,
     activeNotePath,
@@ -910,13 +1589,23 @@ export function useObsidianVault({
     allTags,
     backlinksForActive,
     dirtyNotesCount,
+    totalNoteCount,
+    totalDirtyCount,
     quickSearchNotes,
+    openTabs,
+    activeTabId,
     connectLiveVault,
     reconnectSavedVault,
     importFallbackFolder,
+    switchVault,
     disconnectVault,
     refreshVaultFromDisk,
     selectNote,
+    openNoteInNewTab,
+    activateTab,
+    closeTab,
+    getTabNoteMeta,
+    deselectNote,
     updateNoteBlocks,
     updateNoteRawMarkdown,
     saveNoteNow,

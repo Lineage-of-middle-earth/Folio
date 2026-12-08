@@ -63,7 +63,7 @@ export interface ProjectDocPage {
   modifiedTime?: string;
 }
 
-export type ProjectTabView = 'page' | 'docs' | 'board' | 'table' | 'list' | 'files';
+export type ProjectTabView = 'page' | 'docs' | 'board' | 'table' | 'list' | 'gallery' | 'files';
 
 export type WorkspaceArea =
   | 'overview'
@@ -221,9 +221,28 @@ export interface ObsidianBacklinkEntry {
   snippet: string;
 }
 
+export interface ObsidianVaultSummary {
+  id: string;
+  name: string;
+  mode: ObsidianConnectionMode;
+  noteCount: number;
+  folderCount: number;
+  dirtyCount: number;
+  addedAt: number;
+  lastOpenedAt: number;
+}
+
+export interface ObsidianOpenTab {
+  id: string;
+  vaultId: string;
+  path: string;
+}
+
 export interface ObsidianQuickSearchNote {
   path: string;
   title: string;
   folder: string;
   tags: string[];
+  vaultId?: string;
+  vaultName?: string;
 }

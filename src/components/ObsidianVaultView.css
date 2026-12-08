@@ -27,6 +27,25 @@
   }
 }
 
+.folio-vault-tree-guide {
+  margin-left: 0.875rem;
+  border-left: 1px solid var(--folio-line);
+  padding-left: 0.5rem;
+}
+
+.folio-vault-resizer {
+  width: 5px;
+  cursor: col-resize;
+  flex: none;
+  position: relative;
+  transition: background-color 150ms ease;
+}
+
+.folio-vault-resizer:hover,
+.folio-vault-resizer[data-resizing='true'] {
+  background-color: color-mix(in srgb, var(--folio-action) 28%, transparent);
+}
+
 @keyframes folio-vault-list-in {
   from { opacity: .55; translate: 0 3px; }
   to { opacity: 1; translate: 0 0; }

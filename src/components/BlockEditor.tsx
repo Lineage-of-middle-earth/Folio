@@ -671,6 +671,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
           return (
             <motion.div
               key={block.id}
+              data-block-id={block.id}
               layout="position"
               initial={{ opacity: 0, y: 3 }}
               animate={{ opacity: 1, y: 0 }}

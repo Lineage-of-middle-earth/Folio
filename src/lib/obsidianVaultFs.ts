@@ -38,6 +38,7 @@ export interface FSDirectoryHandle {
   removeEntry: (name: string, options?: { recursive?: boolean }) => Promise<void>;
   queryPermission?: (desc?: FSHandlePermissionDescriptor) => Promise<PermissionState>;
   requestPermission?: (desc?: FSHandlePermissionDescriptor) => Promise<PermissionState>;
+  isSameEntry?: (other: FSDirectoryHandle | FSFileHandle) => Promise<boolean>;
 }
 
 interface WindowWithFS extends Window {
@@ -83,20 +84,33 @@ export function getFileSystemCapabilities(): {
 }
 
 // ============================================================================
-// INDEXEDDB PERSISTENCE FOR DIRECTORY HANDLE
+// INDEXEDDB PERSISTENCE FOR MULTIPLE VAULT HANDLES
 // ============================================================================
 
 const IDB_NAME = 'folio_obsidian_vault_db';
-const IDB_STORE = 'handles';
-const IDB_ROOT_KEY = 'vault_root_handle';
+const IDB_VERSION = 2;
+const IDB_LEGACY_STORE = 'handles';
+const IDB_LEGACY_ROOT_KEY = 'vault_root_handle';
+const IDB_VAULTS_STORE = 'vaults';
+
+export interface StoredVaultEntry {
+  id: string;
+  name: string;
+  handle: FSDirectoryHandle;
+  addedAt: number;
+  lastOpenedAt: number;
+}
 
 function openHandleDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
+      if (!db.objectStoreNames.contains(IDB_LEGACY_STORE)) {
+        db.createObjectStore(IDB_LEGACY_STORE);
+      }
+      if (!db.objectStoreNames.contains(IDB_VAULTS_STORE)) {
+        db.createObjectStore(IDB_VAULTS_STORE, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -104,14 +118,29 @@ function openHandleDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveVaultHandleToIDB(
-  handle: FSDirectoryHandle
+export async function isSameDirectoryHandle(
+  a: FSDirectoryHandle,
+  b: FSDirectoryHandle
+): Promise<boolean> {
+  if (a === b) return true;
+  if (typeof a.isSameEntry === 'function') {
+    try {
+      return await a.isSameEntry(b);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function saveVaultEntryToIDB(
+  entry: StoredVaultEntry
 ): Promise<void> {
   try {
     const db = await openHandleDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(handle, IDB_ROOT_KEY);
+      const tx = db.transaction(IDB_VAULTS_STORE, 'readwrite');
+      tx.objectStore(IDB_VAULTS_STORE).put(entry);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -121,28 +150,100 @@ export async function saveVaultHandleToIDB(
   }
 }
 
-export async function loadVaultHandleFromIDB(): Promise<FSDirectoryHandle | null> {
+export async function loadVaultEntriesFromIDB(): Promise<StoredVaultEntry[]> {
   try {
     const db = await openHandleDb();
-    const result = await new Promise<FSDirectoryHandle | null>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_ROOT_KEY);
+    const entries = await new Promise<StoredVaultEntry[]>((resolve, reject) => {
+      const tx = db.transaction(IDB_VAULTS_STORE, 'readonly');
+      const req = tx.objectStore(IDB_VAULTS_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as StoredVaultEntry[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+
+    if (entries.length > 0) {
+      db.close();
+      return entries.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+    }
+
+    // Migrate legacy single-vault handle if present
+    const legacyHandle = await new Promise<FSDirectoryHandle | null>((resolve, reject) => {
+      if (!db.objectStoreNames.contains(IDB_LEGACY_STORE)) {
+        resolve(null);
+        return;
+      }
+      const tx = db.transaction(IDB_LEGACY_STORE, 'readonly');
+      const req = tx.objectStore(IDB_LEGACY_STORE).get(IDB_LEGACY_ROOT_KEY);
       req.onsuccess = () => resolve((req.result as FSDirectoryHandle) || null);
       req.onerror = () => reject(req.error);
     });
+
+    if (legacyHandle) {
+      const now = Date.now();
+      const migrated: StoredVaultEntry = {
+        id: `vault_${now}`,
+        name: legacyHandle.name,
+        handle: legacyHandle,
+        addedAt: now,
+        lastOpenedAt: now,
+      };
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([IDB_VAULTS_STORE, IDB_LEGACY_STORE], 'readwrite');
+        tx.objectStore(IDB_VAULTS_STORE).put(migrated);
+        tx.objectStore(IDB_LEGACY_STORE).delete(IDB_LEGACY_ROOT_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+      return [migrated];
+    }
+
     db.close();
-    return result;
+    return [];
   } catch {
-    return null;
+    return [];
   }
+}
+
+export async function removeVaultEntryFromIDB(vaultId: string): Promise<void> {
+  try {
+    const db = await openHandleDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_VAULTS_STORE, 'readwrite');
+      tx.objectStore(IDB_VAULTS_STORE).delete(vaultId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export async function saveVaultHandleToIDB(
+  handle: FSDirectoryHandle
+): Promise<void> {
+  const now = Date.now();
+  await saveVaultEntryToIDB({
+    id: `vault_${now}`,
+    name: handle.name,
+    handle,
+    addedAt: now,
+    lastOpenedAt: now,
+  });
+}
+
+export async function loadVaultHandleFromIDB(): Promise<FSDirectoryHandle | null> {
+  const entries = await loadVaultEntriesFromIDB();
+  return entries[0]?.handle || null;
 }
 
 export async function clearVaultHandleFromIDB(): Promise<void> {
   try {
     const db = await openHandleDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(IDB_ROOT_KEY);
+      const tx = db.transaction([IDB_VAULTS_STORE, IDB_LEGACY_STORE], 'readwrite');
+      tx.objectStore(IDB_VAULTS_STORE).clear();
+      tx.objectStore(IDB_LEGACY_STORE).delete(IDB_LEGACY_ROOT_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -321,6 +422,84 @@ export function sanitizeFileName(rawName: string): string {
     .replace(/[\\/:*?"<>|]/g, '-')
     .replace(/\.md$/i, '')
     .trim();
+}
+
+export function sanitizeFolderSegment(rawSegment: string): string {
+  return rawSegment
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .trim();
+}
+
+export function parseNestedNoteInput(
+  baseFolder: string,
+  rawInput: string
+): { folderPath: string; noteName: string } {
+  const normalizedBase = baseFolder.replace(/^\/+|\/+$/g, '');
+  const parts = rawInput
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((p) => p.trim())
+    .filter((p) => p && p !== '.' && p !== '..');
+
+  if (parts.length === 0) {
+    return { folderPath: normalizedBase, noteName: '' };
+  }
+
+  const rawLeaf = parts[parts.length - 1];
+  const noteName = sanitizeFileName(rawLeaf);
+  const subFolders = parts
+    .slice(0, -1)
+    .map(sanitizeFolderSegment)
+    .filter(Boolean);
+
+  const combinedFolders = [
+    ...(normalizedBase ? normalizedBase.split('/').filter(Boolean) : []),
+    ...subFolders,
+  ];
+
+  return {
+    folderPath: combinedFolders.join('/'),
+    noteName,
+  };
+}
+
+export function collectFolderPaths(nodes: ObsidianVaultNode[]): string[] {
+  const paths: string[] = [];
+  const walk = (items: ObsidianVaultNode[]) => {
+    for (const item of items) {
+      if (item.kind === 'folder') {
+        paths.push(item.path);
+        if (item.children?.length) {
+          walk(item.children);
+        }
+      }
+    }
+  };
+  walk(nodes);
+  return paths;
+}
+
+export function countFoldersInTree(nodes: ObsidianVaultNode[]): number {
+  let count = 0;
+  for (const node of nodes) {
+    if (node.kind === 'folder') {
+      count += 1;
+      if (node.children?.length) {
+        count += countFoldersInTree(node.children);
+      }
+    }
+  }
+  return count;
+}
+
+export function countNotesInNode(node: ObsidianVaultNode): number {
+  if (node.kind === 'file') return 1;
+  let count = 0;
+  for (const child of node.children || []) {
+    count += countNotesInNode(child);
+  }
+  return count;
 }
 
 export async function createNoteOnDisk(

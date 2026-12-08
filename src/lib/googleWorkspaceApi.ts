@@ -581,6 +581,10 @@ interface GoogleDocResource {
 
 interface GoogleDocTabResource {
   tabProperties?: { tabId?: string; title?: string; index?: number };
+  documentTab?: {
+    body?: { content?: GoogleDocStructuralElement[] };
+    lists?: GoogleDocResource['lists'];
+  };
   childTabs?: GoogleDocTabResource[];
 }
 
@@ -601,6 +605,20 @@ function collectDocTabs(tabs: GoogleDocTabResource[]): GoogleDocTab[] {
         children: collectDocTabs(childTabs ?? []),
       }];
     });
+}
+
+function findGoogleDocTab(
+  tabs: GoogleDocTabResource[],
+  tabId: string
+): GoogleDocTabResource | null {
+  for (const tab of tabs) {
+    if (tab.tabProperties?.tabId === tabId) return tab;
+    if (tab.childTabs?.length) {
+      const found = findGoogleDocTab(tab.childTabs, tabId);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 export async function fetchGoogleDocTabs(
@@ -624,8 +642,12 @@ export async function addGoogleDocTab(
   documentId: string,
   title: string,
   index: number
-): Promise<void> {
-  await workspaceFetch(
+): Promise<{ id: string; title: string } | null> {
+  const res = await workspaceFetch<{
+    replies?: Array<{
+      addDocumentTab?: { tabProperties?: { tabId?: string; title?: string } };
+    }>;
+  }>(
     `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}:batchUpdate`,
     token,
     {
@@ -635,23 +657,16 @@ export async function addGoogleDocTab(
       }),
     }
   );
+  const props = res.replies?.[0]?.addDocumentTab?.tabProperties;
+  if (!props?.tabId) return null;
+  return { id: props.tabId, title: props.title || title };
 }
 
-export async function fetchDocBlocks(
-  token: string,
-  documentId: string
-): Promise<{
-  docTitle: string;
-  docUrl: string;
-  blocks: DocBlock[];
-}> {
-  const doc = await workspaceFetch<GoogleDocResource>(
-    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`,
-    token
-  );
-
+function parseDocContentToBlocks(
+  elements: GoogleDocStructuralElement[],
+  lists?: GoogleDocResource['lists']
+): DocBlock[] {
   const blocks: DocBlock[] = [];
-  const elements = doc.body?.content || [];
 
   for (const el of elements) {
     if (!el.paragraph) continue;
@@ -720,7 +735,7 @@ export async function fetchDocBlocks(
       });
     } else if (bullet) {
       const listLevel =
-        doc.lists?.[bullet.listId || '']?.listProperties?.nestingLevels?.[
+        lists?.[bullet.listId || '']?.listProperties?.nestingLevels?.[
           bullet.nestingLevel || 0
         ];
       const glyph = listLevel?.glyphType || '';
@@ -736,9 +751,61 @@ export async function fetchDocBlocks(
     }
   }
 
+  return blocks;
+}
+
+export async function fetchDocBlocks(
+  token: string,
+  documentId: string
+): Promise<{
+  docTitle: string;
+  docUrl: string;
+  blocks: DocBlock[];
+}> {
+  const doc = await workspaceFetch<GoogleDocResource>(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`,
+    token
+  );
+
+  const blocks = parseDocContentToBlocks(doc.body?.content || [], doc.lists);
+
   return {
     docTitle: doc.title || 'Project Brief',
-    docUrl: `https://docs.google.com/document/d/${documentId}/edit`,
+    docUrl: `https://docs.googleapis.com/document/d/${documentId}/edit`,
+    blocks,
+  };
+}
+
+export async function fetchDocTabBlocks(
+  token: string,
+  documentId: string,
+  tabId: string,
+  signal?: AbortSignal
+): Promise<{
+  tabId: string;
+  tabTitle: string;
+  blocks: DocBlock[];
+}> {
+  const doc = await workspaceFetch<{
+    title?: string;
+    tabs?: GoogleDocTabResource[];
+  }>(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}?includeTabsContent=true`,
+    token,
+    { signal }
+  );
+
+  const tab = findGoogleDocTab(doc.tabs ?? [], tabId);
+  if (!tab) {
+    throw new Error('Selected tab could not be found in this Google Doc.');
+  }
+
+  const elements = tab.documentTab?.body?.content || [];
+  const blocks = parseDocContentToBlocks(elements, tab.documentTab?.lists);
+
+  return {
+    tabId,
+    tabTitle: tab.tabProperties?.title || 'Untitled tab',
     blocks,
   };
 }
@@ -762,28 +829,23 @@ function blockToDocText(block: DocBlock): string {
   }
 }
 
-export async function syncBlocksToDoc(
-  token: string,
-  documentId: string,
-  blocks: DocBlock[]
-): Promise<void> {
-  const doc = await workspaceFetch<GoogleDocResource>(
-    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`,
-    token
-  );
-
-  const content = doc.body?.content || [];
+function buildSyncBlocksRequests(
+  content: GoogleDocStructuralElement[],
+  blocks: DocBlock[],
+  tabId?: string
+): Array<Record<string, unknown>> {
   const docEndIndex = content.length > 0 ? content[content.length - 1].endIndex || 2 : 2;
-
   const requests: Array<Record<string, unknown>> = [];
+  const withTab = <T extends Record<string, unknown>>(obj: T): T & { tabId?: string } =>
+    tabId ? { ...obj, tabId } : obj;
 
   if (docEndIndex > 2) {
     requests.push({
       deleteContentRange: {
-        range: {
+        range: withTab({
           startIndex: 1,
           endIndex: docEndIndex - 1,
-        },
+        }),
       },
     });
   }
@@ -794,7 +856,7 @@ export async function syncBlocksToDoc(
   if (fullText.length > 0) {
     requests.push({
       insertText: {
-        location: { index: 1 },
+        location: withTab({ index: 1 }),
         text: fullText,
       },
     });
@@ -817,7 +879,7 @@ export async function syncBlocksToDoc(
 
       requests.push({
         updateParagraphStyle: {
-          range: { startIndex, endIndex },
+          range: withTab({ startIndex, endIndex }),
           paragraphStyle: { namedStyleType },
           fields: 'namedStyleType',
         },
@@ -826,14 +888,14 @@ export async function syncBlocksToDoc(
       if (block.type === 'bullet') {
         requests.push({
           createParagraphBullets: {
-            range: { startIndex, endIndex },
+            range: withTab({ startIndex, endIndex }),
             bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE',
           },
         });
       } else if (block.type === 'numbered') {
         requests.push({
           createParagraphBullets: {
-            range: { startIndex, endIndex },
+            range: withTab({ startIndex, endIndex }),
             bulletPreset: 'NUMBERED_DECIMAL_ALPHA_ROMAN',
           },
         });
@@ -842,6 +904,57 @@ export async function syncBlocksToDoc(
       cursor += lineText.length + 1;
     }
   }
+
+  return requests;
+}
+
+export async function syncBlocksToDoc(
+  token: string,
+  documentId: string,
+  blocks: DocBlock[]
+): Promise<void> {
+  const doc = await workspaceFetch<GoogleDocResource>(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`,
+    token
+  );
+
+  const requests = buildSyncBlocksRequests(doc.body?.content || [], blocks);
+
+  if (requests.length > 0) {
+    await workspaceFetch(
+      `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}:batchUpdate`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ requests }),
+      }
+    );
+  }
+}
+
+export async function syncBlocksToDocTab(
+  token: string,
+  documentId: string,
+  tabId: string,
+  blocks: DocBlock[]
+): Promise<void> {
+  const doc = await workspaceFetch<{
+    tabs?: GoogleDocTabResource[];
+  }>(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}?includeTabsContent=true`,
+    token
+  );
+
+  const tab = findGoogleDocTab(doc.tabs ?? [], tabId);
+  if (!tab) {
+    throw new Error('Selected tab could not be found in this Google Doc.');
+  }
+
+  const requests = buildSyncBlocksRequests(
+    tab.documentTab?.body?.content || [],
+    blocks,
+    tabId
+  );
 
   if (requests.length > 0) {
     await workspaceFetch(

@@ -162,9 +162,12 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [openCreatorSignal, setOpenCreatorSignal] = useState(0);
   const [showProjectMenu, setShowProjectMenu] = useState(false);
-  const [lastTaskViewMode, setLastTaskViewMode] = useState<'board' | 'table' | 'list'>('board');
+  const [lastTaskViewMode, setLastTaskViewMode] = useState<'board' | 'table' | 'list' | 'gallery'>('board');
   const isTasksTab =
-    activeTab === 'board' || activeTab === 'table' || activeTab === 'list';
+    activeTab === 'board' ||
+    activeTab === 'table' ||
+    activeTab === 'list' ||
+    activeTab === 'gallery';
 
   const activeTopTab: 'page' | 'docs' | 'tasks' | 'files' = isTasksTab
     ? 'tasks'
@@ -259,7 +262,7 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
         className={
           fullWidth
             ? 'w-full max-w-none px-4 sm:px-6 transition-all duration-200'
-            : `mx-auto ${activeTab === 'board' ? 'max-w-[1160px]' : 'max-w-[960px]'} px-6 lg:px-10 transition-all duration-200`
+            : `mx-auto ${activeTab === 'board' || activeTab === 'gallery' ? 'max-w-[1160px]' : 'max-w-[960px]'} px-6 lg:px-10 transition-all duration-200`
         }
       >
         {/* Icon + Title Header */}
@@ -720,7 +723,8 @@ export const ProjectView: React.FC<ProjectViewProps> = ({
 
           {(activeTab === 'board' ||
             activeTab === 'table' ||
-            activeTab === 'list') && (
+            activeTab === 'list' ||
+            activeTab === 'gallery') && (
             <motion.div
               key="tab-db"
               initial={{ opacity: 0, y: 6 }}

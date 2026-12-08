@@ -18,7 +18,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelectArea: (area: WorkspaceArea) => void;
   onSelectProject: (projectId: string, tab: ProjectTabView, itemId?: string) => void;
-  onSelectObsidianNote?: (path: string) => void;
+  onSelectObsidianNote?: (path: string, vaultId?: string) => void;
   onOpenGeminiAssistant?: () => void;
   onOpenGeminiSettings?: () => void;
 }
@@ -135,14 +135,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     for (const note of obsidianNotes) {
       const tagSuffix = note.tags.length > 0 ? ` · ${note.tags.slice(0, 3).map((t) => `#${t}`).join(' ')}` : '';
+      const vaultPrefix = note.vaultName ? `${note.vaultName} / ` : '';
       entries.push({
-        id: `obsidian-note-${note.path}`,
+        id: `obsidian-note-${note.vaultId || 'active'}-${note.path}`,
         label: note.title,
-        subtitle: `Obsidian · ${note.folder || 'Vault root'}${tagSuffix}`,
+        subtitle: `Obsidian · ${vaultPrefix}${note.folder || 'Vault root'}${tagSuffix}`,
         icon: <BookOpen className="h-3.5 w-3.5 text-violet-500" />,
         action: () => {
           if (onSelectObsidianNote) {
-            onSelectObsidianNote(note.path);
+            onSelectObsidianNote(note.path, note.vaultId);
           } else {
             onSelectArea('obsidian');
           }

@@ -159,6 +159,7 @@ interface UrlNavState {
   peekId: string | null;
   docId: string | null;
   obsidianNotePath: string | null;
+  obsidianVaultId: string | null;
 }
 
 function parseNavFromUrl(): UrlNavState {
@@ -183,7 +184,7 @@ function parseNavFromUrl(): UrlNavState {
     };
     const area: WorkspaceArea = (rawView && areaMap[rawView]) || 'overview';
     const rawTab = params.get('tab');
-    const validTabs: ProjectTabView[] = ['page', 'docs', 'board', 'table', 'list', 'files'];
+    const validTabs: ProjectTabView[] = ['page', 'docs', 'board', 'table', 'list', 'gallery', 'files'];
     const tab: ProjectTabView =
       rawTab && validTabs.includes(rawTab as ProjectTabView)
         ? (rawTab as ProjectTabView)
@@ -198,6 +199,7 @@ function parseNavFromUrl(): UrlNavState {
       peekId: params.get('peek'),
       docId: area === 'project' && tab === 'docs' ? params.get('doc') : null,
       obsidianNotePath: area === 'obsidian' ? params.get('note') : null,
+      obsidianVaultId: area === 'obsidian' ? params.get('vault') : null,
     };
   } catch {
     return {
@@ -209,6 +211,7 @@ function parseNavFromUrl(): UrlNavState {
       peekId: null,
       docId: null,
       obsidianNotePath: null,
+      obsidianVaultId: null,
     };
   }
 }
@@ -236,8 +239,13 @@ function buildUrlFromNav(nav: UrlNavState): string {
     params.set('id', nav.groupId);
   } else if (nav.area === 'standalone-page' && nav.pageId) {
     params.set('id', nav.pageId);
-  } else if (nav.area === 'obsidian' && nav.obsidianNotePath) {
-    params.set('note', nav.obsidianNotePath);
+  } else if (nav.area === 'obsidian') {
+    if (nav.obsidianVaultId) {
+      params.set('vault', nav.obsidianVaultId);
+    }
+    if (nav.obsidianNotePath) {
+      params.set('note', nav.obsidianNotePath);
+    }
   }
   if (nav.peekId) {
     params.set('peek', nav.peekId);
@@ -434,6 +442,7 @@ export default function App() {
 
   const obsidianVault = useObsidianVault({
     initialNotePath: initialNav.obsidianNotePath,
+    initialVaultId: initialNav.obsidianVaultId,
     onNotify: showToast,
     onLogActivity: useCallback(
       (title: string, action: string) => logActivity(title, 'Obsidian', action),
@@ -457,6 +466,7 @@ export default function App() {
       peekId: sidePeekPageId,
       docId: selectedExtraDocId,
       obsidianNotePath: obsidianVault.activeNotePath,
+      obsidianVaultId: obsidianVault.activeVaultId,
     });
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (!hasMountedUrlSyncRef.current) {
@@ -481,6 +491,7 @@ export default function App() {
     sidePeekPageId,
     selectedExtraDocId,
     obsidianVault.activeNotePath,
+    obsidianVault.activeVaultId,
   ]);
 
   // Handle browser Back / Forward buttons cleanly within the app
@@ -499,7 +510,10 @@ export default function App() {
         setActiveStandalonePageId(nav.pageId);
       }
       if (nav.area === 'obsidian' && nav.obsidianNotePath) {
-        void obsidianVault.selectNote(nav.obsidianNotePath);
+        void obsidianVault.selectNote(
+          nav.obsidianNotePath,
+          nav.obsidianVaultId || undefined
+        );
       }
       setActiveTab(nav.tab);
       setSidePeekPageId(nav.peekId);
@@ -3708,12 +3722,11 @@ export default function App() {
         }
         onConnectGoogle={handleLogin}
         onLogout={handleLogout}
-        obsidianConnected={
-          obsidianVault.mode === 'live-fs' ||
-          obsidianVault.mode === 'fallback-import'
-        }
-        obsidianNoteCount={obsidianVault.notePaths.length}
-        obsidianDirtyCount={obsidianVault.dirtyNotesCount}
+        obsidianConnected={obsidianVault.vaults.some(
+          (v) => v.mode === 'live-fs' || v.mode === 'fallback-import'
+        )}
+        obsidianNoteCount={obsidianVault.totalNoteCount}
+        obsidianDirtyCount={obsidianVault.totalDirtyCount}
         hasGeminiKey={hasGeminiKey}
         onOpenGeminiAssistant={() => {
           closeCompactSidebar();
@@ -5037,9 +5050,9 @@ export default function App() {
           setActiveArea('project');
           setActiveTab(tab);
         }}
-        onSelectObsidianNote={(path) => {
+        onSelectObsidianNote={(path, vaultId) => {
           setActiveArea('obsidian');
-          void obsidianVault.selectNote(path);
+          void obsidianVault.selectNote(path, vaultId);
         }}
         onOpenGeminiAssistant={() => setGeminiAssistantOpen(true)}
         onOpenGeminiSettings={() => setGeminiSettingsOpen(true)}

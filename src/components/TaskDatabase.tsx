@@ -13,6 +13,7 @@ import {
   FilePlus2,
   FileText,
   Kanban,
+  LayoutGrid,
   Link2,
   ListChecks,
   Maximize2,
@@ -52,8 +53,8 @@ interface TaskDatabaseProps {
   tasks: TaskItem[];
   docsToken?: string | null;
   getDocsToken?: () => Promise<string | null>;
-  viewMode: 'board' | 'table' | 'list';
-  onViewModeChange: (mode: 'board' | 'table' | 'list') => void;
+  viewMode: 'board' | 'table' | 'list' | 'gallery';
+  onViewModeChange: (mode: 'board' | 'table' | 'list' | 'gallery') => void;
   onTasksChange: (nextTasks: TaskItem[]) => void;
   onTaskDocBlocksChange: (taskId: string, nextBlocks: DocBlock[]) => void;
   onCreateTaskDoc: (task: TaskItem, docTitle: string, blocks: DocBlock[]) => void;
@@ -370,6 +371,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                 { id: 'board', label: 'Board', icon: <Kanban className="h-3.5 w-3.5" /> },
                 { id: 'table', label: 'Table', icon: <Table2 className="h-3.5 w-3.5" /> },
                 { id: 'list', label: 'List', icon: <ListChecks className="h-3.5 w-3.5" /> },
+                { id: 'gallery', label: 'Gallery', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
               ] as const
             ).map((mode) => (
               <button
@@ -868,6 +870,247 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
               })}
             </tbody>
           </table>
+        </div>
+      ) : viewMode === 'gallery' ? (
+        /* GALLERY VIEW */
+        <div className="space-y-4">
+          {filteredTasks.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 bg-[#F8F8F7] px-6 py-12 text-center dark:border-neutral-800 dark:bg-[#20201E]">
+              <LayoutGrid className="h-7 w-7 text-neutral-400" />
+              <p className="mt-2.5 text-sm font-medium text-neutral-800 dark:text-neutral-200">
+                No tasks match your filters
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setPriorityFilter('All');
+                  setTagFilter(null);
+                }}
+                className="mt-3 text-xs font-medium text-[var(--folio-ink)] hover:underline"
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              <AnimatePresence initial={false}>
+                {filteredTasks.map((task) => {
+                  const title = task.title || 'Untitled task';
+                  const taskTags = parseTaskTags(task.tags);
+                  const primaryTagTheme = taskTags.length
+                    ? getTaskTagColorTheme(taskTags[0], customTagColors)
+                    : null;
+                  const isOverdue =
+                    Boolean(task.dueDate) &&
+                    task.dueDate < todayIso &&
+                    task.status !== 'Done';
+                  const isDone = task.status === 'Done';
+                  const docPreviewBlocks = (task.docBlocks || [])
+                    .filter((b) => b.content.trim().length > 0)
+                    .slice(0, 3);
+
+                  return (
+                    <motion.article
+                      key={task.id}
+                      layout="position"
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.98 }}
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      data-tag-color={primaryTagTheme?.key}
+                      className={`group relative flex flex-col overflow-hidden rounded-xl border transition-all hover:shadow-md ${
+                        primaryTagTheme
+                          ? `${primaryTagTheme.cardSurfaceClass}`
+                          : 'border-[var(--folio-line)] bg-[var(--folio-panel)] hover:border-neutral-400 dark:hover:border-neutral-600'
+                      }`}
+                    >
+                      {primaryTagTheme && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none h-1 w-full shrink-0 ${primaryTagTheme.cardTopBarClass}`}
+                        />
+                      )}
+
+                      {/* Notion-Style Card Preview Cover */}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTaskId(task.id)}
+                        className="flex min-h-[96px] w-full flex-col justify-between border-b border-neutral-200/70 bg-neutral-50/75 px-4 py-3 text-left transition-colors hover:bg-neutral-100/70 dark:border-neutral-800/80 dark:bg-[#191918]/55 dark:hover:bg-[#191918]/80"
+                      >
+                        {docPreviewBlocks.length > 0 ? (
+                          <div className="space-y-1">
+                            {docPreviewBlocks.map((b) => (
+                              <p
+                                key={b.id}
+                                className={`line-clamp-1 text-left ${
+                                  b.type === 'h1' || b.type === 'h2' || b.type === 'h3'
+                                    ? 'text-[11px] font-semibold text-neutral-700 dark:text-neutral-200'
+                                    : 'text-[11px] text-neutral-500 dark:text-neutral-400'
+                                }`}
+                              >
+                                {b.type === 'todo' ? (b.checked ? '☑ ' : '☐ ') : ''}
+                                {b.content}
+                              </p>
+                            ))}
+                          </div>
+                        ) : task.notes?.trim() ? (
+                          <p className="line-clamp-3 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
+                            {task.notes}
+                          </p>
+                        ) : (
+                          <div className="flex flex-1 items-center justify-center py-2 text-neutral-300 dark:text-neutral-700">
+                            {task.docId ? (
+                              <FileText className="size-7 stroke-[1.4]" />
+                            ) : (
+                              <LayoutGrid className="size-6 stroke-[1.4]" />
+                            )}
+                          </div>
+                        )}
+                      </button>
+
+                      {/* Card Body */}
+                      <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
+                        <div className="space-y-2">
+                          <div className="flex items-start gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateTask(task.id, {
+                                  status: isDone ? 'In Progress' : 'Done',
+                                })
+                              }
+                              className="mt-0.5 shrink-0 rounded hover:bg-neutral-200/60 dark:hover:bg-neutral-700"
+                              aria-label={
+                                isDone ? `Reopen ${title}` : `Mark ${title} done`
+                              }
+                              title={isDone ? 'Reopen task' : 'Mark done'}
+                            >
+                              {isDone ? (
+                                statusIcon('Done')
+                              ) : (
+                                <Circle className="size-4 text-neutral-400" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTaskId(task.id)}
+                              className={`min-w-0 flex-1 text-left text-sm font-semibold leading-snug wrap-anywhere hover:underline ${
+                                isDone
+                                  ? 'text-neutral-500 line-through dark:text-neutral-400'
+                                  : 'text-neutral-900 dark:text-neutral-100'
+                              }`}
+                            >
+                              {title}
+                            </button>
+                            {task.docId && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedTaskId(task.id)}
+                                className="mt-0.5 shrink-0 text-blue-600 dark:text-blue-400"
+                                title={
+                                  task.dirtyTaskDoc
+                                    ? 'Linked Google Doc has unsynced edits'
+                                    : 'Linked Google Doc'
+                                }
+                                aria-label="Open linked document"
+                              >
+                                <FileText className="size-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          {taskTags.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {taskTags.map((tag, index) => {
+                                const tTheme = getTaskTagColorTheme(
+                                  tag,
+                                  customTagColors
+                                );
+                                return (
+                                  <button
+                                    key={`${tag}-${index}`}
+                                    type="button"
+                                    aria-pressed={tagFilter === tag.toLowerCase()}
+                                    onClick={() =>
+                                      setTagFilter((current) =>
+                                        current === tag.toLowerCase()
+                                          ? null
+                                          : tag.toLowerCase()
+                                      )
+                                    }
+                                    className={`max-w-full truncate rounded px-1.5 py-0.5 text-[11px] font-medium ${tTheme.filterInactiveClass}`}
+                                  >
+                                    {tag}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Card Footer Metadata */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/60 pt-2.5 text-[11px] text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+                          <div className="flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1 font-medium text-neutral-700 dark:text-neutral-300">
+                              {statusIcon(task.status)}
+                              <span>{task.status}</span>
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`folio-task-priority ${priorityTextColor(
+                                task.priority
+                              )}`}
+                              data-priority={task.priority}
+                            >
+                              {task.priority}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {task.dueDate && (
+                              <time
+                                dateTime={task.dueDate}
+                                title={`${isOverdue ? 'Overdue' : 'Due'} ${
+                                  task.dueDate
+                                }`}
+                                className={`inline-flex items-center gap-1 font-mono tabular-nums ${
+                                  isOverdue
+                                    ? 'font-semibold text-red-700 dark:text-red-400'
+                                    : ''
+                                }`}
+                              >
+                                <Calendar
+                                  className="size-3"
+                                  aria-hidden="true"
+                                />
+                                {formatBoardDate(task.dueDate)}
+                              </time>
+                            )}
+                            {task.assignee && (
+                              <span className="max-w-[7rem] truncate">
+                                {task.assignee}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </motion.article>
+                  );
+                })}
+              </AnimatePresence>
+
+              {/* Quick Add Task Card */}
+              <button
+                type="button"
+                onClick={() => createTask('Backlog')}
+                className="flex min-h-[168px] flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--folio-line)] bg-[var(--folio-paper)]/60 p-4 text-xs font-medium text-neutral-500 transition-colors hover:border-[var(--folio-action)]/45 hover:bg-[var(--folio-tint)]/35 hover:text-[var(--folio-ink)] dark:text-neutral-400"
+              >
+                <Plus className="size-4" />
+                <span>New Task</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         /* LIST VIEW */
