@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { DocBlock, StandalonePage } from '../types/workspace';
 import { COVER_PRESETS } from '../lib/coverAssets';
+import { buildFolioHref, shouldHandleSpaClick } from '../lib/folioUrls';
 import { BlockEditor } from './BlockEditor';
 import { GoogleDocTabsLayout } from './GoogleDocTabsLayout';
 import { CoverPickerModal } from './CoverPickerModal';
@@ -400,10 +401,14 @@ export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
                 </h3>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {subPages.map((sub) => (
-                    <button
+                    <a
                       key={sub.id}
-                      type="button"
-                      onClick={() => onOpenPage(sub.id)}
+                      href={buildFolioHref({ view: 'page', id: sub.id })}
+                      onClick={(e) => {
+                        if (!shouldHandleSpaClick(e)) return;
+                        e.preventDefault();
+                        onOpenPage(sub.id);
+                      }}
                       className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -415,7 +420,7 @@ export const StandalonePageView: React.FC<StandalonePageViewProps> = ({
                       <span className="shrink-0 text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200">
                         Open →
                       </span>
-                    </button>
+                    </a>
                   ))}
                 </div>
               </div>

@@ -34,6 +34,7 @@ import {
   TaskStatus,
 } from '../types/workspace';
 import { buildTaskDocStarterBlocks, uid } from '../lib/googleWorkspaceApi';
+import { buildFolioHref, shouldHandleSpaClick } from '../lib/folioUrls';
 import {
   TASK_TAG_COLOR_PALETTE,
   TaskTagColorKey,
@@ -638,13 +639,22 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                 >
                                   {isDone ? statusIcon('Done') : <Circle className="size-4 text-neutral-400" />}
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedTaskId(task.id)}
+                                <a
+                                  href={buildFolioHref({
+                                    view: 'project',
+                                    id: projectId,
+                                    tab: viewMode,
+                                    task: task.id,
+                                  })}
+                                  onClick={(e) => {
+                                    if (!shouldHandleSpaClick(e)) return;
+                                    e.preventDefault();
+                                    setSelectedTaskId(task.id);
+                                  }}
                                   className={`folio-task-title min-w-0 flex-1 text-left text-sm font-semibold leading-6 wrap-anywhere ${isDone ? 'text-neutral-600 dark:text-neutral-300' : ''}`}
                                 >
                                   {title}
-                                </button>
+                                </a>
                                 {task.docId && (
                                   <span
                                     className="pointer-events-none relative z-10 mt-1 shrink-0 text-blue-700 dark:text-blue-400"
@@ -857,13 +867,22 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                       )}
                     </td>
                     <td className="px-3 py-1.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTaskId(task.id)}
-                        className="rounded px-2 py-1 text-[11px] font-medium text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                      <a
+                        href={buildFolioHref({
+                          view: 'project',
+                          id: projectId,
+                          tab: viewMode,
+                          task: task.id,
+                        })}
+                        onClick={(e) => {
+                          if (!shouldHandleSpaClick(e)) return;
+                          e.preventDefault();
+                          setSelectedTaskId(task.id);
+                        }}
+                        className="inline-block rounded px-2 py-1 text-[11px] font-medium text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
                       >
                         Open
-                      </button>
+                      </a>
                     </td>
                   </tr>
                 );
@@ -933,11 +952,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                       )}
 
                       {/* Notion-Style Card Preview Cover */}
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTaskId(task.id)}
-                        className="flex min-h-[96px] w-full flex-col justify-between border-b border-neutral-200/70 bg-neutral-50/75 px-4 py-3 text-left transition-colors hover:bg-neutral-100/70 dark:border-neutral-800/80 dark:bg-[#191918]/55 dark:hover:bg-[#191918]/80"
-                      >
+                      <div className="flex min-h-[96px] w-full flex-col justify-between border-b border-neutral-200/70 bg-neutral-50/75 px-4 py-3 text-left transition-colors group-hover:bg-neutral-100/70 dark:border-neutral-800/80 dark:bg-[#191918]/55 dark:group-hover:bg-[#191918]/80">
                         {docPreviewBlocks.length > 0 ? (
                           <div className="space-y-1">
                             {docPreviewBlocks.map((b) => (
@@ -967,7 +982,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                             )}
                           </div>
                         )}
-                      </button>
+                      </div>
 
                       {/* Card Body */}
                       <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
@@ -980,7 +995,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                   status: isDone ? 'In Progress' : 'Done',
                                 })
                               }
-                              className="mt-0.5 shrink-0 rounded hover:bg-neutral-200/60 dark:hover:bg-neutral-700"
+                              className="relative z-10 mt-0.5 shrink-0 rounded hover:bg-neutral-200/60 dark:hover:bg-neutral-700"
                               aria-label={
                                 isDone ? `Reopen ${title}` : `Mark ${title} done`
                               }
@@ -992,31 +1007,37 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                 <Circle className="size-4 text-neutral-400" />
                               )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedTaskId(task.id)}
-                              className={`min-w-0 flex-1 text-left text-sm font-semibold leading-snug wrap-anywhere hover:underline ${
+                            <a
+                              href={buildFolioHref({
+                                view: 'project',
+                                id: projectId,
+                                tab: viewMode,
+                                task: task.id,
+                              })}
+                              onClick={(e) => {
+                                if (!shouldHandleSpaClick(e)) return;
+                                e.preventDefault();
+                                setSelectedTaskId(task.id);
+                              }}
+                              className={`min-w-0 flex-1 text-left text-sm font-semibold leading-snug wrap-anywhere hover:underline after:absolute after:inset-0 ${
                                 isDone
                                   ? 'text-neutral-500 line-through dark:text-neutral-400'
                                   : 'text-neutral-900 dark:text-neutral-100'
                               }`}
                             >
                               {title}
-                            </button>
+                            </a>
                             {task.docId && (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedTaskId(task.id)}
-                                className="mt-0.5 shrink-0 text-blue-600 dark:text-blue-400"
+                              <span
+                                className="pointer-events-none relative z-10 mt-0.5 shrink-0 text-blue-600 dark:text-blue-400"
                                 title={
                                   task.dirtyTaskDoc
                                     ? 'Linked Google Doc has unsynced edits'
                                     : 'Linked Google Doc'
                                 }
-                                aria-label="Open linked document"
                               >
-                                <FileText className="size-3.5" />
-                              </button>
+                                <FileText className="size-3.5" aria-hidden="true" />
+                              </span>
                             )}
                           </div>
 
@@ -1039,7 +1060,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                           : tag.toLowerCase()
                                       )
                                     }
-                                    className={`max-w-full truncate rounded px-1.5 py-0.5 text-[11px] font-medium ${tTheme.filterInactiveClass}`}
+                                    className={`relative z-10 max-w-full truncate rounded px-1.5 py-0.5 text-[11px] font-medium ${tTheme.filterInactiveClass}`}
                                   >
                                     {tag}
                                   </button>
@@ -1141,8 +1162,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                           animate={{ opacity: 1, y: 0 }}
                           exit={{ opacity: 0, y: -4 }}
                           transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-                          onClick={() => setSelectedTaskId(task.id)}
-                          className="flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition-colors hover:bg-neutral-50 dark:hover:bg-neutral-900/50"
+                          className="relative flex items-center justify-between gap-4 px-4 py-2.5 transition-colors hover:bg-neutral-50 dark:hover:bg-neutral-900/50"
                         >
                           <div className="flex min-w-0 items-center gap-3">
                             <motion.button
@@ -1154,20 +1174,31 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                   status: task.status === 'Done' ? 'Backlog' : 'Done',
                                 });
                               }}
-                              className="shrink-0"
+                              className="relative z-10 shrink-0"
                               aria-label="Toggle task done"
                             >
                               {statusIcon(task.status)}
                             </motion.button>
-                            <span
-                              className={`truncate text-sm ${
+                            <a
+                              href={buildFolioHref({
+                                view: 'project',
+                                id: projectId,
+                                tab: viewMode,
+                                task: task.id,
+                              })}
+                              onClick={(e) => {
+                                if (!shouldHandleSpaClick(e)) return;
+                                e.preventDefault();
+                                setSelectedTaskId(task.id);
+                              }}
+                              className={`truncate text-sm hover:underline after:absolute after:inset-0 ${
                                 task.status === 'Done'
                                   ? 'text-neutral-400 line-through'
                                   : 'font-medium text-neutral-900 dark:text-neutral-100'
                               }`}
                             >
                               {task.title}
-                            </span>
+                            </a>
                             {task.docId && (
                               <span
                                 className="inline-flex shrink-0 items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400"
@@ -1736,10 +1767,19 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                               </h3>
                               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                                 {taskSubPages.map((sub) => (
-                                  <button
+                                  <a
                                     key={sub.id}
-                                    type="button"
-                                    onClick={() => onOpenSubPage?.(sub.id)}
+                                    href={buildFolioHref({
+                                      view: 'project',
+                                      id: projectId,
+                                      tab: 'docs',
+                                      doc: sub.id,
+                                    })}
+                                    onClick={(e) => {
+                                      if (!shouldHandleSpaClick(e)) return;
+                                      e.preventDefault();
+                                      onOpenSubPage?.(sub.id);
+                                    }}
                                     className="group flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-[#F8F8F7] px-3.5 py-2.5 text-left transition-colors hover:border-neutral-300 hover:bg-white dark:border-neutral-800 dark:bg-[#20201E] dark:hover:border-neutral-700"
                                   >
                                     <div className="flex min-w-0 items-center gap-2.5">
@@ -1751,7 +1791,7 @@ export const TaskDatabase: React.FC<TaskDatabaseProps> = ({
                                     <span className="text-xs text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 shrink-0">
                                       Open →
                                     </span>
-                                  </button>
+                                  </a>
                                 ))}
                               </div>
                             </div>

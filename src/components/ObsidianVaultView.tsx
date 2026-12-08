@@ -49,6 +49,7 @@ import {
   splitFrontmatter,
 } from '../lib/obsidianMarkdown';
 import { getTaskTagColorTheme, loadCustomTagColors } from '../lib/tagColors';
+import { useWikiLinks } from '../lib/wikiLinkContext';
 import { BlockEditor } from './BlockEditor';
 import './ObsidianVaultView.css';
 
@@ -142,6 +143,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   const editorScrollRef = useRef<HTMLDivElement>(null);
   const switcherId = useId();
   const customTagColors = useMemo(() => loadCustomTagColors(), []);
+  const wikiLinks = useWikiLinks();
 
   // Persist outline toggle
   const toggleOutline = () => {
@@ -1004,6 +1006,16 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   />
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => void vault.disconnectVault()}
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] text-neutral-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:text-neutral-400 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                title={`Remove "${vault.vaultName || 'Obsidian vault'}" from Folio`}
+                aria-label="Remove connected vault"
+              >
+                <Unplug className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             {/* Quick Vault Strip when 2+ vaults are connected */}
@@ -1012,33 +1024,49 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                 {vault.vaults.map((v) => {
                   const isActive = v.id === vault.activeVaultId;
                   return (
-                    <button
+                    <div
                       key={v.id}
-                      type="button"
-                      onClick={() => void vault.switchVault(v.id)}
-                      title={`${v.name} (${v.noteCount} notes)`}
-                      className={`inline-flex max-w-[8.5rem] shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                      className={`group inline-flex max-w-[9.5rem] shrink-0 items-center gap-1 rounded-md pl-2 pr-1 py-1 text-[11px] font-medium transition-colors ${
                         isActive
                           ? 'bg-[var(--folio-tint)] text-[var(--folio-ink)]'
                           : 'text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800'
                       }`}
                     >
-                      <span
-                        className={`size-1.5 shrink-0 rounded-full ${
-                          v.mode === 'needs-permission'
-                            ? 'bg-amber-500'
-                            : v.mode === 'live-fs'
-                              ? 'bg-emerald-500'
-                              : 'bg-blue-500'
-                        }`}
-                      />
-                      <span className="truncate">{v.name}</span>
-                      {v.dirtyCount > 0 && (
-                        <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                          •
-                        </span>
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void vault.switchVault(v.id)}
+                        title={`${v.name} (${v.noteCount} notes)`}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        <span
+                          className={`size-1.5 shrink-0 rounded-full ${
+                            v.mode === 'needs-permission'
+                              ? 'bg-amber-500'
+                              : v.mode === 'live-fs'
+                                ? 'bg-emerald-500'
+                                : 'bg-blue-500'
+                          }`}
+                        />
+                        <span className="truncate">{v.name}</span>
+                        {v.dirtyCount > 0 && (
+                          <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                            •
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void vault.disconnectVault(v.id);
+                        }}
+                        className="grid size-4 shrink-0 place-items-center rounded text-neutral-400 opacity-60 hover:bg-red-100 hover:text-red-600 hover:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                        title={`Remove "${v.name}"`}
+                        aria-label={`Remove ${v.name}`}
+                      >
+                        <X className="size-2.5" />
+                      </button>
+                    </div>
                   );
                 })}
                 <button
@@ -1185,6 +1213,22 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       </span>
                     </button>
                   )}
+
+                  <div className="my-1.5 border-t border-neutral-100 dark:border-neutral-800" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowVaultSwitcher(false);
+                      void vault.disconnectVault();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <Unplug className="h-3.5 w-3.5" />
+                    <span className="truncate">
+                      Remove &ldquo;{vault.vaultName || 'Vault'}&rdquo;
+                    </span>
+                  </button>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1639,6 +1683,14 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                         <span>Connect Vault</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void vault.disconnectVault()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200/80 bg-white px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:bg-[#20201E] dark:text-red-400 dark:hover:bg-red-950/40"
+                    >
+                      <Unplug className="size-3.5" />
+                      <span>Remove Vault</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2216,27 +2268,44 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                             </div>
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
                               {activeNote.outgoingLinks.map((link) => {
-                                const resolved = vault.resolveWikilink(link.target);
+                                const ctxResolved = wikiLinks?.resolveTarget(link.target);
+                                const noteResolved = vault.resolveWikilink(link.target);
+                                const isResolved = Boolean(noteResolved || ctxResolved?.exists);
+                                const isProject = ctxResolved?.kind === 'project' && !noteResolved;
                                 return (
                                   <button
                                     key={link.raw}
                                     type="button"
-                                    onClick={() =>
-                                      void vault.openOrCreateWikilink(link.target)
-                                    }
+                                    onClick={(e) => {
+                                      if (wikiLinks) {
+                                        wikiLinks.openTarget(
+                                          link.target,
+                                          e.metaKey || e.ctrlKey
+                                        );
+                                      } else {
+                                        void vault.openOrCreateWikilink(link.target);
+                                      }
+                                    }}
                                     className={`inline-flex items-center gap-1 font-medium hover:underline ${
-                                      resolved
+                                      isResolved
                                         ? 'text-blue-600 dark:text-blue-400'
                                         : 'text-neutral-500 dark:text-neutral-400'
                                     }`}
                                     title={
-                                      resolved
-                                        ? `Open ${resolved}`
-                                        : `Create new note "${link.target}.md"`
+                                      noteResolved
+                                        ? `Open ${noteResolved}`
+                                        : isProject
+                                          ? `Open project "${ctxResolved?.label || link.target}"`
+                                          : `Create new note "${link.target}.md"`
                                     }
                                   >
                                     <span>{link.alias || link.target}</span>
-                                    {!resolved && (
+                                    {isProject && (
+                                      <span className="text-[10px] font-normal text-emerald-600 dark:text-emerald-400">
+                                        (project)
+                                      </span>
+                                    )}
+                                    {!isResolved && (
                                       <span className="text-[10px] font-normal text-neutral-400">
                                         (create)
                                       </span>
@@ -2334,33 +2403,49 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                         {activeNote.outgoingLinks.length > 0 ? (
                           <div className="space-y-1">
                             {activeNote.outgoingLinks.map((link) => {
-                              const resolved = vault.resolveWikilink(link.target);
+                              const ctxResolved = wikiLinks?.resolveTarget(link.target);
+                              const noteResolved = vault.resolveWikilink(link.target);
+                              const isResolved = Boolean(noteResolved || ctxResolved?.exists);
+                              const isProject = ctxResolved?.kind === 'project' && !noteResolved;
                               return (
                                 <button
                                   key={link.raw}
                                   type="button"
-                                  onClick={() =>
-                                    void vault.openOrCreateWikilink(link.target)
-                                  }
+                                  onClick={(e) => {
+                                    if (wikiLinks) {
+                                      wikiLinks.openTarget(
+                                        link.target,
+                                        e.metaKey || e.ctrlKey
+                                      );
+                                    } else {
+                                      void vault.openOrCreateWikilink(link.target);
+                                    }
+                                  }}
                                   className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-neutral-200/60 dark:hover:bg-neutral-800 ${
-                                    resolved
+                                    isResolved
                                       ? 'font-medium text-blue-600 dark:text-blue-400'
                                       : 'text-neutral-500 dark:text-neutral-400'
                                   }`}
                                   title={
-                                    resolved
-                                      ? `Open ${resolved}`
-                                      : `Create "${link.target}.md"`
+                                    noteResolved
+                                      ? `Open ${noteResolved}`
+                                      : isProject
+                                        ? `Open project "${ctxResolved?.label || link.target}"`
+                                        : `Create "${link.target}.md"`
                                   }
                                 >
                                   <span className="truncate">
                                     {link.alias || link.target}
                                   </span>
-                                  {!resolved && (
+                                  {isProject ? (
+                                    <span className="shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">
+                                      project
+                                    </span>
+                                  ) : !isResolved ? (
                                     <span className="shrink-0 text-[10px] text-neutral-400">
                                       + new
                                     </span>
-                                  )}
+                                  ) : null}
                                 </button>
                               );
                             })}

@@ -11,11 +11,13 @@ import {
   ExternalLink,
   FilePlus2,
   FileText,
+  FolderKanban,
   GripVertical,
   Heading1,
   Heading2,
   Heading3,
   Info,
+  Link2,
   List,
   ListOrdered,
   Minus,
@@ -29,6 +31,8 @@ import {
 } from 'lucide-react';
 import { DocBlock, DocBlockType, ProjectDocPage } from '../types/workspace';
 import { uid } from '../lib/googleWorkspaceApi';
+import { shouldHandleSpaClick } from '../lib/folioUrls';
+import { splitInlineWikilinks, useWikiLinks, type WikiLinkSuggestion } from '../lib/wikiLinkContext';
 import { BlockAiBar } from './BlockAiBar';
 
 interface BlockEditorProps {
@@ -168,15 +172,20 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   onOpenPageDoc,
   linkedPages,
 }) => {
+  const wikiLinks = useWikiLinks();
   const [slashBlockId, setSlashBlockId] = useState<string | null>(null);
   const [slashFilter, setSlashFilter] = useState('');
   const [slashIndex, setSlashIndex] = useState(0);
+  const [wikiBlockId, setWikiBlockId] = useState<string | null>(null);
+  const [wikiFilter, setWikiFilter] = useState('');
+  const [wikiIndex, setWikiIndex] = useState(0);
   const [menuBlockId, setMenuBlockId] = useState<string | null>(null);
   const [aiBlockId, setAiBlockId] = useState<string | null>(null);
   const [turnIntoOpen, setTurnIntoOpen] = useState(false);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(
     blocks[0]?.id || null
   );
+  const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [focusBlockId, setFocusBlockId] = useState<string | null>(null);
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const [dragOverBlockId, setDragOverBlockId] = useState<string | null>(null);
@@ -234,6 +243,31 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       (opt.keywords ? opt.keywords.toLowerCase().includes(q) : false)
     );
   });
+
+  const filteredWikiSuggestions: WikiLinkSuggestion[] = React.useMemo(() => {
+    const list = wikiLinks?.suggestions || [];
+    const q = wikiFilter.trim().toLowerCase();
+    if (!q) return list.slice(0, 10);
+    return list
+      .filter(
+        (s) =>
+          s.label.toLowerCase().includes(q) ||
+          s.target.toLowerCase().includes(q) ||
+          (s.subtitle ? s.subtitle.toLowerCase().includes(q) : false)
+      )
+      .slice(0, 10);
+  }, [wikiLinks?.suggestions, wikiFilter]);
+
+  const insertWikiSuggestion = (block: DocBlock, suggestion: WikiLinkSuggestion) => {
+    const replaced = block.content.replace(
+      /\[\[([^\[\]\n]*)$/,
+      `[[${suggestion.target}]]`
+    );
+    updateBlock(block.id, { content: replaced });
+    setWikiBlockId(null);
+    setWikiFilter('');
+    setFocusBlockId(block.id);
+  };
 
   const updateBlock = (id: string, patch: Partial<DocBlock>) => {
     onChange(blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)));
@@ -453,6 +487,17 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       setSlashBlockId(null);
       setSlashFilter('');
     }
+
+    // Wikilink [[ trigger
+    const wikiMatch = val.match(/\[\[([^\[\]\n]*)$/);
+    if (wikiMatch) {
+      setWikiBlockId(block.id);
+      setWikiFilter(wikiMatch[1] || '');
+      setWikiIndex(0);
+    } else if (wikiBlockId === block.id) {
+      setWikiBlockId(null);
+      setWikiFilter('');
+    }
   };
 
   const handleKeyDown = (
@@ -486,6 +531,35 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         e.preventDefault();
         setSlashBlockId(null);
         setSlashFilter('');
+        return;
+      }
+    }
+
+    // 1b. Wikilink [[ autocomplete keyboard navigation
+    if (wikiBlockId === block.id && filteredWikiSuggestions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setWikiIndex((i) => (i + 1) % filteredWikiSuggestions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setWikiIndex(
+          (i) =>
+            (i - 1 + filteredWikiSuggestions.length) %
+            filteredWikiSuggestions.length
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        insertWikiSuggestion(block, filteredWikiSuggestions[wikiIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setWikiBlockId(null);
+        setWikiFilter('');
         return;
       }
     }
@@ -1020,50 +1094,189 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                       <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
                     )}
 
-                    <textarea
-                      ref={(el) => {
-                        inputRefs.current[block.id] = el;
-                        autoResize(el);
-                      }}
-                      rows={1}
-                      value={block.content}
-                      onFocus={() => {
-                        setActiveBlockId(block.id);
-                      }}
-                      onChange={(e) => {
-                        autoResize(e.target);
-                        handleContentChange(block, e.target.value);
-                      }}
-                      onKeyDown={(e) => handleKeyDown(e, block, index)}
-                      placeholder={
-                        block.type === 'h1'
-                          ? 'Heading 1'
-                          : block.type === 'h2'
-                          ? 'Heading 2'
-                          : block.type === 'h3'
-                          ? 'Heading 3'
-                          : block.type === 'todo'
-                          ? 'To-do'
-                          : block.type === 'bullet'
-                          ? 'List'
-                          : block.type === 'numbered'
-                          ? 'List'
-                          : block.type === 'quote'
-                          ? 'Empty quote'
-                          : block.type === 'callout'
-                          ? 'Type a callout...'
-                          : block.type === 'code'
-                          ? 'Write code...'
-                          : activeBlockId === block.id || blocks.length === 1
-                          ? "Write, press '/' for commands..."
-                          : ''
-                      }
-                      className={`${baseInputClass} ${typeSpecificClass} ${
-                        block.type === 'todo' && block.checked
-                          ? 'line-through text-neutral-400 dark:text-neutral-500'
-                          : ''
-                      }`}
-                    />
+                    {(() => {
+                      const hasInlineLinks =
+                        block.type !== 'code' && /\[\[[^\[\]\n]+\]\]/.test(block.content);
+                      const isEditingThisBlock = focusedBlockId === block.id;
+                      const showLivePreview = hasInlineLinks && !isEditingThisBlock;
+                      const segments = hasInlineLinks
+                        ? splitInlineWikilinks(block.content)
+                        : [];
+                      const inlineLinksOnly = segments.filter(
+                        (s): s is Extract<typeof segments[number], { kind: 'wikilink' }> =>
+                          s.kind === 'wikilink'
+                      );
+
+                      const renderLinkElement = (
+                        seg: Extract<typeof segments[number], { kind: 'wikilink' }>,
+                        keyIdx: number
+                      ) => {
+                        const resolved = wikiLinks?.resolveTarget(seg.target);
+                        const exists = resolved?.exists ?? false;
+                        const displayLabel = seg.alias || seg.target;
+                        const isProject = resolved?.kind === 'project';
+                        const linkClasses = exists
+                          ? 'inline-flex items-baseline gap-1 rounded px-1 py-0.2 font-medium text-blue-600 underline decoration-blue-400/60 underline-offset-4 transition-colors hover:bg-blue-50 hover:decoration-blue-600 dark:text-blue-400 dark:hover:bg-blue-950/40'
+                          : 'inline-flex items-baseline gap-1 rounded px-1 py-0.2 font-medium text-violet-600 underline decoration-dashed decoration-violet-400/70 underline-offset-4 transition-colors hover:bg-violet-50 dark:text-violet-400 dark:hover:bg-violet-950/40';
+
+                        const tooltip = exists
+                          ? isProject
+                            ? `Open project "${resolved?.label || seg.target}"`
+                            : `Open "${seg.target}"`
+                          : `Create & open "${seg.target}.md"`;
+
+                        if (resolved?.href && wikiLinks) {
+                          return (
+                            <a
+                              key={keyIdx}
+                              href={resolved.href}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!shouldHandleSpaClick(e)) return;
+                                e.preventDefault();
+                                wikiLinks.openTarget(seg.target, false);
+                              }}
+                              onAuxClick={(e) => {
+                                if (e.button === 1) {
+                                  e.stopPropagation();
+                                }
+                              }}
+                              title={tooltip}
+                              className={linkClasses}
+                            >
+                              {isProject ? (
+                                <FolderKanban className="size-3.5 shrink-0 self-center" aria-hidden="true" />
+                              ) : (
+                                <Link2 className="size-3 shrink-0 self-center opacity-75" aria-hidden="true" />
+                              )}
+                              <span>{displayLabel}</span>
+                            </a>
+                          );
+                        }
+
+                        return (
+                          <button
+                            key={keyIdx}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (wikiLinks) {
+                                wikiLinks.openTarget(seg.target, e.metaKey || e.ctrlKey);
+                              } else {
+                                setFocusBlockId(block.id);
+                              }
+                            }}
+                            onAuxClick={(e) => {
+                              if (e.button === 1 && wikiLinks) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                wikiLinks.openTarget(seg.target, true);
+                              }
+                            }}
+                            title={tooltip}
+                            className={linkClasses}
+                          >
+                            <Link2 className="size-3 shrink-0 self-center opacity-75" aria-hidden="true" />
+                            <span>{displayLabel}</span>
+                          </button>
+                        );
+                      };
+
+                      return (
+                        <div className="min-w-0 flex-1">
+                          {showLivePreview ? (
+                            <div
+                              role="textbox"
+                              tabIndex={0}
+                              onClick={() => setFocusBlockId(block.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setFocusBlockId(block.id);
+                                }
+                              }}
+                              className={`${baseInputClass} ${typeSpecificClass} cursor-text whitespace-pre-wrap break-words ${
+                                block.type === 'todo' && block.checked
+                                  ? 'line-through text-neutral-400 dark:text-neutral-500'
+                                  : ''
+                              }`}
+                            >
+                              {segments.map((seg, segIdx) =>
+                                seg.kind === 'text' ? (
+                                  <React.Fragment key={segIdx}>{seg.value}</React.Fragment>
+                                ) : (
+                                  renderLinkElement(seg, segIdx)
+                                )
+                              )}
+                            </div>
+                          ) : (
+                            <textarea
+                              ref={(el) => {
+                                inputRefs.current[block.id] = el;
+                                autoResize(el);
+                              }}
+                              rows={1}
+                              value={block.content}
+                              onFocus={() => {
+                                setActiveBlockId(block.id);
+                                setFocusedBlockId(block.id);
+                              }}
+                              onBlur={() => {
+                                setFocusedBlockId((curr) =>
+                                  curr === block.id ? null : curr
+                                );
+                              }}
+                              onChange={(e) => {
+                                autoResize(e.target);
+                                handleContentChange(block, e.target.value);
+                              }}
+                              onKeyDown={(e) => handleKeyDown(e, block, index)}
+                              placeholder={
+                                block.type === 'h1'
+                                  ? 'Heading 1'
+                                  : block.type === 'h2'
+                                  ? 'Heading 2'
+                                  : block.type === 'h3'
+                                  ? 'Heading 3'
+                                  : block.type === 'todo'
+                                  ? 'To-do'
+                                  : block.type === 'bullet'
+                                  ? 'List'
+                                  : block.type === 'numbered'
+                                  ? 'List'
+                                  : block.type === 'quote'
+                                  ? 'Empty quote'
+                                  : block.type === 'callout'
+                                  ? 'Type a callout...'
+                                  : block.type === 'code'
+                                  ? 'Write code...'
+                                  : activeBlockId === block.id || blocks.length === 1
+                                  ? "Write, press '/' for commands or '[[' to link..."
+                                  : ''
+                              }
+                              className={`${baseInputClass} ${typeSpecificClass} ${
+                                block.type === 'todo' && block.checked
+                                  ? 'line-through text-neutral-400 dark:text-neutral-500'
+                                  : ''
+                              }`}
+                            />
+                          )}
+
+                          {isEditingThisBlock && inlineLinksOnly.length > 0 && wikiLinks && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                              {inlineLinksOnly.map((seg, idx) => (
+                                <span
+                                  key={`${seg.raw}-${idx}`}
+                                  onMouseDown={(e) => e.preventDefault()}
+                                >
+                                  {renderLinkElement(seg, idx)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -1116,6 +1329,66 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                               <kbd className="shrink-0 rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
                                 {opt.shortcut}
                               </kbd>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Wikilink [[ Autocomplete Menu */}
+                <AnimatePresence>
+                  {wikiBlockId === block.id && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="absolute left-0 top-full z-30 mt-1 w-72 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl dark:border-neutral-700 dark:bg-[#242422]"
+                    >
+                      <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-neutral-400">
+                        <span>Link note or project</span>
+                        <span className="font-mono text-[10px]">↑↓ Enter</span>
+                      </div>
+                      <div className="max-h-60 overflow-y-auto">
+                        {filteredWikiSuggestions.length === 0 ? (
+                          <div className="px-2.5 py-2 text-xs text-neutral-500">
+                            No matching notes or projects
+                          </div>
+                        ) : (
+                          filteredWikiSuggestions.map((item, itemIdx) => (
+                            <button
+                              key={`${item.kind}-${item.target}`}
+                              type="button"
+                              onClick={() => insertWikiSuggestion(block, item)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                                itemIdx === wikiIndex
+                                  ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100'
+                                  : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                {item.kind === 'project' ? (
+                                  <FolderKanban className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <FileText className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-medium">
+                                    {item.label}
+                                  </div>
+                                  {item.subtitle && (
+                                    <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                                      {item.subtitle}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <span className="shrink-0 text-[10px] uppercase tracking-wider text-neutral-400">
+                                {item.kind}
+                              </span>
                             </button>
                           ))
                         )}

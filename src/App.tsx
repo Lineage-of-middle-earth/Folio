@@ -107,6 +107,9 @@ import {
   markdownToDocBlocks,
 } from './lib/geminiClient';
 import { toLocalDateKey } from './lib/dailyRollover';
+import { buildFolioHref } from './lib/folioUrls';
+import { getNoteBaseName } from './lib/obsidianMarkdown';
+import { WikiLinkProvider, type WikiLinkContextValue, type WikiLinkSuggestion } from './lib/wikiLinkContext';
 
 const GUEST_USER_PROFILE: SidebarUserProfile = {
   uid: GUEST_USER_ID,
@@ -158,6 +161,7 @@ interface UrlNavState {
   tab: ProjectTabView;
   peekId: string | null;
   docId: string | null;
+  taskId: string | null;
   obsidianNotePath: string | null;
   obsidianVaultId: string | null;
 }
@@ -190,6 +194,7 @@ function parseNavFromUrl(): UrlNavState {
         ? (rawTab as ProjectTabView)
         : 'page';
     const id = params.get('id');
+    const isTaskTab = tab === 'board' || tab === 'table' || tab === 'list' || tab === 'gallery';
     return {
       area,
       projectId: area === 'project' ? id : null,
@@ -198,6 +203,7 @@ function parseNavFromUrl(): UrlNavState {
       tab,
       peekId: params.get('peek'),
       docId: area === 'project' && tab === 'docs' ? params.get('doc') : null,
+      taskId: area === 'project' && isTaskTab ? params.get('task') : null,
       obsidianNotePath: area === 'obsidian' ? params.get('note') : null,
       obsidianVaultId: area === 'obsidian' ? params.get('vault') : null,
     };
@@ -210,6 +216,7 @@ function parseNavFromUrl(): UrlNavState {
       tab: 'page',
       peekId: null,
       docId: null,
+      taskId: null,
       obsidianNotePath: null,
       obsidianVaultId: null,
     };
@@ -357,7 +364,9 @@ export default function App() {
   const [selectedExtraDocId, setSelectedExtraDocId] = useState<string | null>(
     initialNav.docId
   );
-  const [requestedTaskId, setRequestedTaskId] = useState<string | null>(null);
+  const [requestedTaskId, setRequestedTaskId] = useState<string | null>(
+    initialNav.taskId
+  );
   const projectsRef = useRef<ProjectWorkspace[]>([]);
   const syncingRef = useRef<Record<string, boolean>>({});
   const hasMountedUrlSyncRef = useRef(false);
@@ -465,6 +474,7 @@ export default function App() {
       tab: activeTab,
       peekId: sidePeekPageId,
       docId: selectedExtraDocId,
+      taskId: null,
       obsidianNotePath: obsidianVault.activeNotePath,
       obsidianVaultId: obsidianVault.activeVaultId,
     });
@@ -518,6 +528,9 @@ export default function App() {
       setActiveTab(nav.tab);
       setSidePeekPageId(nav.peekId);
       setSelectedExtraDocId(nav.docId);
+      if (nav.taskId) {
+        setRequestedTaskId(nav.taskId);
+      }
       // Fallback reset in case only a child sub-param (e.g. ?sub=starred) changed and App state stayed identical
       window.setTimeout(() => {
         isApplyingPopStateRef.current = false;
@@ -3645,8 +3658,146 @@ export default function App() {
       ? `page-${activeStandalonePageId || 'none'}`
       : activeArea;
 
+  const wikiLinkContext = useMemo<WikiLinkContextValue>(() => {
+    const cleanLookup = (raw: string) =>
+      raw.split('#')[0].split('|')[0].replace(/\.md$/i, '').trim().toLowerCase();
+
+    const suggestions: WikiLinkSuggestion[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const note of obsidianVault.quickSearchNotes) {
+      const key = `note:${note.title.toLowerCase()}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      suggestions.push({
+        target: note.title,
+        label: note.title,
+        subtitle: note.vaultName ? `${note.vaultName} · ${note.folder}` : note.folder,
+        kind: 'note',
+      });
+    }
+
+    for (const p of projects) {
+      const key = `project:${p.title.toLowerCase()}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      suggestions.push({
+        target: p.title,
+        label: `${p.icon} ${p.title}`,
+        subtitle: 'Project',
+        kind: 'project',
+      });
+    }
+
+    const findMatchingNote = (target: string) => {
+      const activeResolved = obsidianVault.resolveWikilink(target);
+      if (activeResolved) {
+        return {
+          path: activeResolved,
+          vaultId: obsidianVault.activeVaultId,
+          title: getNoteBaseName(activeResolved),
+        };
+      }
+      const norm = cleanLookup(target);
+      if (!norm) return null;
+      const crossMatch = obsidianVault.quickSearchNotes.find(
+        (n) =>
+          n.title.toLowerCase() === norm ||
+          n.path.replace(/\.md$/i, '').toLowerCase() === norm
+      );
+      return crossMatch
+        ? { path: crossMatch.path, vaultId: crossMatch.vaultId || null, title: crossMatch.title }
+        : null;
+    };
+
+    const findMatchingProject = (target: string) => {
+      const norm = cleanLookup(target);
+      if (!norm) return null;
+      return projects.find((p) => p.title.trim().toLowerCase() === norm) || null;
+    };
+
+    return {
+      suggestions,
+      resolveTarget: (target: string) => {
+        const noteMatch = findMatchingNote(target);
+        if (noteMatch) {
+          return {
+            exists: true,
+            kind: 'note',
+            label: noteMatch.title,
+            href: buildFolioHref({
+              view: 'obsidian',
+              ...(noteMatch.vaultId ? { vault: noteMatch.vaultId } : {}),
+              note: noteMatch.path,
+            }),
+          };
+        }
+        const projectMatch = findMatchingProject(target);
+        if (projectMatch) {
+          return {
+            exists: true,
+            kind: 'project',
+            label: projectMatch.title,
+            href: buildFolioHref({
+              view: 'project',
+              id: projectMatch.id,
+              tab: 'page',
+            }),
+          };
+        }
+        return {
+          exists: false,
+          kind: 'note',
+          label: target,
+        };
+      },
+      openTarget: (target: string, newTab = false) => {
+        const noteMatch = findMatchingNote(target);
+        if (noteMatch) {
+          if (newTab) {
+            setActiveArea('obsidian');
+            void obsidianVault.openNoteInNewTab(
+              noteMatch.path,
+              noteMatch.vaultId || undefined
+            );
+          } else {
+            setActiveArea('obsidian');
+            void obsidianVault.selectNote(
+              noteMatch.path,
+              noteMatch.vaultId || undefined
+            );
+          }
+          return;
+        }
+        const projectMatch = findMatchingProject(target);
+        if (projectMatch) {
+          if (newTab) {
+            window.open(
+              buildFolioHref({
+                view: 'project',
+                id: projectMatch.id,
+                tab: 'page',
+              }),
+              '_blank',
+              'noopener,noreferrer'
+            );
+          } else {
+            setActiveProjectId(projectMatch.id);
+            setActiveArea('project');
+            setActiveTab('page');
+            setSelectedExtraDocId(null);
+          }
+          return;
+        }
+        setActiveArea('obsidian');
+        void obsidianVault.openOrCreateWikilink(target);
+      },
+    };
+  }, [obsidianVault, projects]);
+
   return (
     <MotionConfig reducedMotion="user">
+    <WikiLinkProvider value={wikiLinkContext}>
     <div className="flex h-screen overflow-hidden bg-white text-[#191918] dark:bg-[#191918] dark:text-[#EDEDEC]">
       {compactLayout && sidebarOpen && (
         <button type="button" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}
@@ -5201,6 +5352,7 @@ export default function App() {
         )}
       </AnimatePresence>
     </div>
+    </WikiLinkProvider>
     </MotionConfig>
   );
 }
