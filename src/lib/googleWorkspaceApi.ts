@@ -10,6 +10,12 @@ import {
   TaskStatus,
 } from '../types/workspace';
 import { getCoverPresetByIndex } from './coverAssets';
+import {
+  isMarkdownTableRow,
+  isMarkdownTableSeparator,
+  parseMarkdownTable,
+  serializeMarkdownTable,
+} from './markdownTable';
 
 export class AuthExpiredError extends Error {
   constructor(message = 'Google Workspace session expired. Please sign in again.') {
@@ -667,18 +673,43 @@ function parseDocContentToBlocks(
   lists?: GoogleDocResource['lists']
 ): DocBlock[] {
   const blocks: DocBlock[] = [];
+  const rawParagraphs = elements
+    .filter((el) => Boolean(el.paragraph))
+    .map((el) => ({
+      el,
+      rawText: (el.paragraph!.elements || [])
+        .map((pe) => pe.textRun?.content || '')
+        .join('')
+        .replace(/\n$/, ''),
+    }));
 
-  for (const el of elements) {
-    if (!el.paragraph) continue;
-    const rawText = (el.paragraph.elements || [])
-      .map((pe) => pe.textRun?.content || '')
-      .join('')
-      .replace(/\n$/, '');
+  for (let i = 0; i < rawParagraphs.length; i++) {
+    const { el, rawText } = rawParagraphs[i];
+    const style = el.paragraph!.paragraphStyle?.namedStyleType || 'NORMAL_TEXT';
+    const bullet = el.paragraph!.bullet;
 
-    const style = el.paragraph.paragraphStyle?.namedStyleType || 'NORMAL_TEXT';
-    const bullet = el.paragraph.bullet;
+    if (rawText === '' && blocks.length === 0 && rawParagraphs.length <= 2) {
+      continue;
+    }
 
-    if (rawText === '' && blocks.length === 0 && elements.length <= 2) {
+    if (
+      isMarkdownTableRow(rawText) &&
+      i + 1 < rawParagraphs.length &&
+      isMarkdownTableSeparator(rawParagraphs[i + 1].rawText)
+    ) {
+      const tableLines: string[] = [rawText, rawParagraphs[i + 1].rawText];
+      i += 2;
+      while (i < rawParagraphs.length && isMarkdownTableRow(rawParagraphs[i].rawText)) {
+        tableLines.push(rawParagraphs[i].rawText);
+        i++;
+      }
+      i--;
+      const parsed = parseMarkdownTable(tableLines.join('\n'));
+      blocks.push({
+        id: uid('blk'),
+        type: 'table',
+        content: serializeMarkdownTable(parsed.headers, parsed.rows),
+      });
       continue;
     }
 

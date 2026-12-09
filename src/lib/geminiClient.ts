@@ -1,6 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import { DocBlock } from '../types/workspace';
 import { uid } from './googleWorkspaceApi';
+import {
+  isMarkdownTableRow,
+  isMarkdownTableSeparator,
+  parseMarkdownTable,
+  serializeMarkdownTable,
+} from './markdownTable';
 
 const GEMINI_API_KEY_STORAGE = 'folio_gemini_api_key_v1';
 const GEMINI_MODEL_STORAGE = 'folio_gemini_model_v1';
@@ -334,6 +340,8 @@ export function docBlocksToPlainText(blocks: DocBlock[]): string {
           return content ? `\`\`\`\n${content}\n\`\`\`` : '';
         case 'divider':
           return '---';
+        case 'table':
+          return content;
         case 'page':
           return content ? `[Sub-page: ${content}]` : '';
         default:
@@ -353,7 +361,8 @@ export function markdownToDocBlocks(markdown: string): DocBlock[] {
   let inCodeBlock = false;
   let codeLines: string[] = [];
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
     const trimmed = rawLine.trim();
 
     if (trimmed.startsWith('```')) {
@@ -377,6 +386,27 @@ export function markdownToDocBlocks(markdown: string): DocBlock[] {
     }
 
     if (!trimmed) {
+      continue;
+    }
+
+    if (
+      isMarkdownTableRow(trimmed) &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1].trim())
+    ) {
+      const tableLines: string[] = [trimmed, lines[i + 1].trim()];
+      i += 2;
+      while (i < lines.length && isMarkdownTableRow(lines[i].trim())) {
+        tableLines.push(lines[i].trim());
+        i++;
+      }
+      i--;
+      const parsed = parseMarkdownTable(tableLines.join('\n'));
+      result.push({
+        id: uid('blk'),
+        type: 'table',
+        content: serializeMarkdownTable(parsed.headers, parsed.rows),
+      });
       continue;
     }
 

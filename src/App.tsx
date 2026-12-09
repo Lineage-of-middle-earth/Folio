@@ -3621,46 +3621,10 @@ export default function App() {
     showToast('Downloaded local workspace backup (.json)');
   }, [projects, standalonePages, folderGroups, showToast]);
 
-  if (isAuthChecking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-white text-[#191918] dark:bg-[#191918] dark:text-[#EDEDEC]">
-        <div className="flex flex-col items-center gap-3">
-          <div className="font-display text-lg font-bold tracking-tight">Folio</div>
-          <div className="h-1 w-24 overflow-hidden rounded-full bg-neutral-100 dark:bg-neutral-800">
-            <div className="h-full w-1/2 animate-pulse rounded-full bg-neutral-400 dark:bg-neutral-500" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (needsAuth || !user) {
-    return (
-      <AuthScreen
-        onSignIn={handleLogin}
-        onGuestSignIn={handleGuestLogin}
-        isSigningIn={isSigningIn}
-        errorMessage={authError}
-        darkMode={darkMode}
-        onToggleDark={() => setDarkMode((d) => !d)}
-      />
-    );
-  }
-
-  const unsyncedProjects = projects.filter((p) => hasProjectDirty(p)).length;
-
-  const viewKey =
-    activeArea === 'project'
-      ? `project-${activeProjectId || 'none'}`
-      : activeArea === 'folder-group'
-      ? `folder-${activeGroupId || 'none'}`
-      : activeArea === 'standalone-page'
-      ? `page-${activeStandalonePageId || 'none'}`
-      : activeArea;
-
   const wikiLinkContext = useMemo<WikiLinkContextValue>(() => {
+    const stripMeta = (raw: string) => raw.split('#')[0].split('|')[0].trim();
     const cleanLookup = (raw: string) =>
-      raw.split('#')[0].split('|')[0].replace(/\.md$/i, '').trim().toLowerCase();
+      stripMeta(raw).replace(/\.md$/i, '').toLowerCase();
 
     const suggestions: WikiLinkSuggestion[] = [];
     const seenKeys = new Set<string>();
@@ -3679,13 +3643,51 @@ export default function App() {
 
     for (const p of projects) {
       const key = `project:${p.title.toLowerCase()}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        suggestions.push({
+          target: p.title,
+          label: `${p.icon} ${p.title}`,
+          subtitle: 'Project',
+          kind: 'project',
+        });
+      }
+
+      for (const d of p.extraDocs) {
+        const docKey = `doc:${d.title.toLowerCase()}:${p.id}`;
+        if (seenKeys.has(docKey)) continue;
+        seenKeys.add(docKey);
+        suggestions.push({
+          target: d.title,
+          label: d.title,
+          subtitle: `${p.title} · Doc`,
+          kind: 'doc',
+        });
+      }
+    }
+
+    for (const pg of standalonePages) {
+      const key = `doc:${pg.title.toLowerCase()}:standalone`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       suggestions.push({
-        target: p.title,
-        label: `${p.icon} ${p.title}`,
-        subtitle: 'Project',
-        kind: 'project',
+        target: pg.title,
+        label: `${pg.icon} ${pg.title}`,
+        subtitle: 'Page',
+        kind: 'doc',
+      });
+    }
+
+    for (const file of allLocalFiles) {
+      if (file.mimeType === 'application/vnd.google-apps.folder') continue;
+      const key = `file:${file.name.toLowerCase()}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      suggestions.push({
+        target: file.name,
+        label: file.name,
+        subtitle: 'Drive File',
+        kind: 'file',
       });
     }
 
@@ -3716,6 +3718,46 @@ export default function App() {
       return projects.find((p) => p.title.trim().toLowerCase() === norm) || null;
     };
 
+    const findMatchingDoc = (target: string) => {
+      const norm = cleanLookup(target);
+      if (!norm) return null;
+      const standaloneMatch = standalonePages.find(
+        (pg) => pg.title.trim().toLowerCase() === norm
+      );
+      if (standaloneMatch) {
+        return { kind: 'standalone' as const, page: standaloneMatch };
+      }
+      for (const p of projects) {
+        const extraMatch = p.extraDocs.find(
+          (d) => d.title.trim().toLowerCase() === norm
+        );
+        if (extraMatch) {
+          return { kind: 'extra' as const, project: p, doc: extraMatch };
+        }
+      }
+      return null;
+    };
+
+    const findMatchingFile = (target: string) => {
+      const rawClean = stripMeta(target).toLowerCase();
+      if (!rawClean) return null;
+      const baseName = rawClean.split('/').pop() || rawClean;
+      for (const p of projects) {
+        const hit = p.driveFiles.find(
+          (f) =>
+            f.name.trim().toLowerCase() === rawClean ||
+            f.name.trim().toLowerCase() === baseName
+        );
+        if (hit) return { file: hit, project: p };
+      }
+      const localHit = allLocalFiles.find(
+        (f) =>
+          f.name.trim().toLowerCase() === rawClean ||
+          f.name.trim().toLowerCase() === baseName
+      );
+      return localHit ? { file: localHit, project: null } : null;
+    };
+
     return {
       suggestions,
       resolveTarget: (target: string) => {
@@ -3743,6 +3785,48 @@ export default function App() {
               id: projectMatch.id,
               tab: 'page',
             }),
+          };
+        }
+        const docMatch = findMatchingDoc(target);
+        if (docMatch) {
+          if (docMatch.kind === 'standalone') {
+            return {
+              exists: true,
+              kind: 'doc',
+              label: docMatch.page.title,
+              href: buildFolioHref({
+                view: 'page',
+                id: docMatch.page.id,
+              }),
+            };
+          }
+          return {
+            exists: true,
+            kind: 'doc',
+            label: docMatch.doc.title,
+            href: buildFolioHref({
+              view: 'project',
+              id: docMatch.project.id,
+              tab: 'docs',
+              doc: docMatch.doc.id,
+            }),
+          };
+        }
+        const fileMatch = findMatchingFile(target);
+        if (fileMatch) {
+          return {
+            exists: true,
+            kind: 'file',
+            label: fileMatch.file.name,
+            href:
+              fileMatch.file.webViewLink ||
+              (fileMatch.project
+                ? buildFolioHref({
+                    view: 'project',
+                    id: fileMatch.project.id,
+                    tab: 'files',
+                  })
+                : undefined),
           };
         }
         return {
@@ -3789,11 +3873,112 @@ export default function App() {
           }
           return;
         }
+        const docMatch = findMatchingDoc(target);
+        if (docMatch) {
+          if (docMatch.kind === 'standalone') {
+            if (newTab) {
+              window.open(
+                buildFolioHref({
+                  view: 'page',
+                  id: docMatch.page.id,
+                }),
+                '_blank',
+                'noopener,noreferrer'
+              );
+            } else {
+              setSidePeekPageId(null);
+              setActiveStandalonePageId(docMatch.page.id);
+              setActiveArea('standalone-page');
+            }
+            return;
+          }
+          if (newTab) {
+            window.open(
+              buildFolioHref({
+                view: 'project',
+                id: docMatch.project.id,
+                tab: 'docs',
+                doc: docMatch.doc.id,
+              }),
+              '_blank',
+              'noopener,noreferrer'
+            );
+          } else {
+            setActiveProjectId(docMatch.project.id);
+            setActiveArea('project');
+            setActiveTab('docs');
+            setSelectedExtraDocId(docMatch.doc.id);
+          }
+          return;
+        }
+        const fileMatch = findMatchingFile(target);
+        if (fileMatch) {
+          if (fileMatch.file.webViewLink) {
+            window.open(fileMatch.file.webViewLink, '_blank', 'noopener,noreferrer');
+            return;
+          }
+          if (fileMatch.project) {
+            if (newTab) {
+              window.open(
+                buildFolioHref({
+                  view: 'project',
+                  id: fileMatch.project.id,
+                  tab: 'files',
+                }),
+                '_blank',
+                'noopener,noreferrer'
+              );
+            } else {
+              setActiveProjectId(fileMatch.project.id);
+              setActiveArea('project');
+              setActiveTab('files');
+              setSelectedExtraDocId(null);
+            }
+            return;
+          }
+        }
         setActiveArea('obsidian');
         void obsidianVault.openOrCreateWikilink(target);
       },
     };
-  }, [obsidianVault, projects]);
+  }, [obsidianVault, projects, standalonePages, allLocalFiles]);
+
+  if (isAuthChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-white text-[#191918] dark:bg-[#191918] dark:text-[#EDEDEC]">
+        <div className="flex flex-col items-center gap-3">
+          <div className="font-display text-lg font-bold tracking-tight">Folio</div>
+          <div className="h-1 w-24 overflow-hidden rounded-full bg-neutral-100 dark:bg-neutral-800">
+            <div className="h-full w-1/2 animate-pulse rounded-full bg-neutral-400 dark:bg-neutral-500" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (needsAuth || !user) {
+    return (
+      <AuthScreen
+        onSignIn={handleLogin}
+        onGuestSignIn={handleGuestLogin}
+        isSigningIn={isSigningIn}
+        errorMessage={authError}
+        darkMode={darkMode}
+        onToggleDark={() => setDarkMode((d) => !d)}
+      />
+    );
+  }
+
+  const unsyncedProjects = projects.filter((p) => hasProjectDirty(p)).length;
+
+  const viewKey =
+    activeArea === 'project'
+      ? `project-${activeProjectId || 'none'}`
+      : activeArea === 'folder-group'
+      ? `folder-${activeGroupId || 'none'}`
+      : activeArea === 'standalone-page'
+      ? `page-${activeStandalonePageId || 'none'}`
+      : activeArea;
 
   return (
     <MotionConfig reducedMotion="user">

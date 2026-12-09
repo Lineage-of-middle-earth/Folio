@@ -22,9 +22,11 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Hash,
   Home,
   Link2,
   ListTree,
+  Palette,
   Plus,
   RefreshCw,
   Save,
@@ -45,10 +47,19 @@ import {
   countWords,
   getNoteBaseName,
   getParentFolderPath,
+  normalizeObsidianTag,
   parseFrontmatterProperties,
   splitFrontmatter,
 } from '../lib/obsidianMarkdown';
-import { getTaskTagColorTheme, loadCustomTagColors } from '../lib/tagColors';
+import {
+  TASK_TAG_COLOR_PALETTE,
+  TaskTagColorKey,
+  getTaskTagColorTheme,
+  loadCustomTagColors,
+  loadProjectTags,
+  saveCustomTagColor,
+  saveProjectTags,
+} from '../lib/tagColors';
 import { useWikiLinks } from '../lib/wikiLinkContext';
 import { BlockEditor } from './BlockEditor';
 import './ObsidianVaultView.css';
@@ -142,8 +153,89 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   const vaultSwitcherRef = useRef<HTMLDivElement>(null);
   const editorScrollRef = useRef<HTMLDivElement>(null);
   const switcherId = useId();
-  const customTagColors = useMemo(() => loadCustomTagColors(), []);
+  const [customTagColors, setCustomTagColors] = useState<Record<string, TaskTagColorKey>>(
+    () => loadCustomTagColors()
+  );
+  const vaultTagStorageId = `obsidian_${vault.activeVaultId || vault.vaultName || 'default'}`;
+  const [savedVaultTags, setSavedVaultTags] = useState<string[]>(() =>
+    loadProjectTags(vaultTagStorageId)
+  );
+  const [showExplorerTagCreator, setShowExplorerTagCreator] = useState(false);
+  const [explorerTagDraft, setExplorerTagDraft] = useState('');
+  const [showNoteTagMenu, setShowNoteTagMenu] = useState(false);
+  const [noteTagDraft, setNoteTagDraft] = useState('');
+  const [colorPickerTag, setColorPickerTag] = useState<string | null>(null);
+  const noteTagMenuRef = useRef<HTMLDivElement>(null);
   const wikiLinks = useWikiLinks();
+
+  useEffect(() => {
+    setSavedVaultTags(loadProjectTags(vaultTagStorageId));
+  }, [vaultTagStorageId]);
+
+  useEffect(() => {
+    const onTagColorsUpdated = () => {
+      setCustomTagColors(loadCustomTagColors());
+    };
+    window.addEventListener('folio-tag-colors-updated', onTagColorsUpdated);
+    return () => window.removeEventListener('folio-tag-colors-updated', onTagColorsUpdated);
+  }, []);
+
+  useEffect(() => {
+    if (!showNoteTagMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        noteTagMenuRef.current &&
+        !noteTagMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowNoteTagMenu(false);
+        setColorPickerTag(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [showNoteTagMenu]);
+
+  const combinedVaultTags = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const t of [...savedVaultTags, ...vault.allTags]) {
+      const clean = normalizeObsidianTag(t);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) seen.set(key, clean);
+    }
+    return Array.from(seen.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
+  }, [savedVaultTags, vault.allTags]);
+
+  const rememberVaultTag = (rawTag: string): string | null => {
+    const clean = normalizeObsidianTag(rawTag);
+    if (!clean || /^\d+$/.test(clean)) return null;
+    if (!savedVaultTags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      const next = [...savedVaultTags, clean];
+      try {
+        saveProjectTags(vaultTagStorageId, next);
+      } catch {
+        // ignore storage errors
+      }
+      setSavedVaultTags(next);
+    }
+    return clean;
+  };
+
+  const handleAssignTagToActiveNote = (rawTag: string) => {
+    if (!vault.activeNotePath) return;
+    const clean = rememberVaultTag(rawTag);
+    if (!clean) return;
+    vault.addTagToNote(vault.activeNotePath, clean);
+    setNoteTagDraft('');
+  };
+
+  const handleSetTagColor = (tag: string, colorKey: TaskTagColorKey) => {
+    const next = saveCustomTagColor(tag, colorKey);
+    setCustomTagColors(next);
+    setColorPickerTag(null);
+  };
 
   // Persist outline toggle
   const toggleOutline = () => {
@@ -199,10 +291,12 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     };
   }, [explorerWidth, isResizingExplorer]);
 
-  // Reset rename/delete prompt when switching notes or vaults
+  // Reset rename/delete/tag popovers when switching notes or vaults
   useEffect(() => {
     setIsRenamingNote(false);
     setConfirmDeletePath(null);
+    setShowNoteTagMenu(false);
+    setColorPickerTag(null);
   }, [vault.activeNotePath, vault.activeVaultId]);
 
   // Reset filters when switching vaults
@@ -1315,21 +1409,118 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
               />
             </div>
 
-            {vault.allTags.length > 0 && (
-              <select
-                value={tagFilter}
-                onChange={(e) => setTagFilter(e.target.value)}
-                aria-label="Filter vault notes by tag"
-                className="w-full rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] px-2.5 py-1.5 text-xs text-neutral-700 dark:text-neutral-200"
-              >
-                <option value="">All tags ({vault.allTags.length})</option>
-                {vault.allTags.map((tag) => (
-                  <option key={tag} value={tag}>
-                    #{tag}
-                  </option>
-                ))}
-              </select>
-            )}
+            {/* Colored Tag Filter System */}
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1">
+                {combinedVaultTags.length > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={!tagFilter}
+                    onClick={() => setTagFilter('')}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      !tagFilter
+                        ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                        : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200/80 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                    }`}
+                  >
+                    All
+                  </button>
+                )}
+                {combinedVaultTags.slice(0, 14).map((tag) => {
+                  const theme = getTaskTagColorTheme(tag, customTagColors);
+                  const isActive = tagFilter.toLowerCase() === tag.toLowerCase();
+                  const count = vault.tagCounts[tag] || 0;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setTagFilter(isActive ? '' : tag)}
+                      className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        isActive ? theme.filterActiveClass : theme.filterInactiveClass
+                      }`}
+                      title={`Filter by #${tag}${count ? ` (${count})` : ''}`}
+                    >
+                      <span className="truncate">#{tag}</span>
+                      {count > 0 && (
+                        <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {combinedVaultTags.length > 14 && (
+                  <select
+                    value={tagFilter}
+                    onChange={(e) => setTagFilter(e.target.value)}
+                    aria-label="More tags"
+                    className="rounded-md border border-[var(--folio-line)] bg-[var(--folio-panel)] px-1.5 py-0.5 text-[11px] text-neutral-700 dark:text-neutral-200"
+                  >
+                    <option value="">+{combinedVaultTags.length - 14} more…</option>
+                    {combinedVaultTags.slice(14).map((t) => (
+                      <option key={t} value={t}>
+                        #{t} ({vault.tagCounts[t] || 0})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowExplorerTagCreator((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-[var(--folio-line)] px-1.5 py-0.5 text-[11px] text-neutral-500 hover:border-neutral-400 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                  title="Create vault tag"
+                  aria-label="Create vault tag"
+                >
+                  <Plus className="size-3" />
+                  {combinedVaultTags.length === 0 && <span>Tag</span>}
+                </button>
+              </div>
+
+              {showExplorerTagCreator && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const created = rememberVaultTag(explorerTagDraft);
+                    if (!created) return;
+                    if (vault.activeNotePath) {
+                      vault.addTagToNote(vault.activeNotePath, created);
+                    }
+                    setExplorerTagDraft('');
+                    setShowExplorerTagCreator(false);
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] p-1.5"
+                >
+                  <Hash className="size-3 shrink-0 text-neutral-400" />
+                  <input
+                    autoFocus
+                    type="text"
+                    value={explorerTagDraft}
+                    onChange={(e) => setExplorerTagDraft(e.target.value)}
+                    placeholder="New tag (e.g. work/specs)"
+                    className="min-w-0 flex-1 bg-transparent text-xs text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!explorerTagDraft.trim()}
+                    className="rounded folio-primary px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-40"
+                  >
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExplorerTagCreator(false);
+                      setExplorerTagDraft('');
+                    }}
+                    className="p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                    aria-label="Cancel tag creation"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </form>
+              )}
+            </div>
           </div>
 
           {/* Sticky New File / New Folder Creator with Folder Selector */}
@@ -1768,6 +1959,40 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   </section>
                 )}
 
+                {/* Vault Tags Structure */}
+                {combinedVaultTags.length > 0 && (
+                  <section className="space-y-3">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                      Tags ({combinedVaultTags.length})
+                    </h2>
+                    <div className="flex flex-wrap gap-2">
+                      {combinedVaultTags.map((tag) => {
+                        const tTheme = getTaskTagColorTheme(tag, customTagColors);
+                        const count = vault.tagCounts[tag] || 0;
+                        const isActive = tagFilter.toLowerCase() === tag.toLowerCase();
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => {
+                              setTagFilter(isActive ? '' : tag);
+                              setMobileFilesOpen(true);
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                              isActive ? tTheme.filterActiveClass : tTheme.filterInactiveClass
+                            }`}
+                          >
+                            <span>#{tag}</span>
+                            <span className="font-mono text-[11px] opacity-75 tabular-nums">
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
                 {/* Root Files & Recent Notes */}
                 {(rootFiles.length > 0 || recentNotes.length > 0) && (
                   <section className="space-y-3">
@@ -2107,8 +2332,8 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       )}
                     </div>
 
-                    {/* Quiet Inline Metadata Strip */}
-                    <div className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
+                    {/* Interactive Note Metadata & Tag Manager Strip */}
+                    <div className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-2 text-xs text-neutral-500 dark:text-neutral-400">
                       <span className="font-mono tabular-nums">
                         {activeWordCount} word{activeWordCount === 1 ? '' : 's'}
                       </span>
@@ -2120,35 +2345,6 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                           </span>
                         </>
                       )}
-                      {activeNote.tags.length > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex flex-wrap items-center gap-1.5">
-                            {activeNote.tags.map((tag) => {
-                              const tTheme = getTaskTagColorTheme(
-                                tag,
-                                customTagColors
-                              );
-                              return (
-                                <button
-                                  key={tag}
-                                  type="button"
-                                  onClick={() =>
-                                    setTagFilter((curr) =>
-                                      curr.toLowerCase() === tag.toLowerCase()
-                                        ? ''
-                                        : tag
-                                    )
-                                  }
-                                  className={`font-medium hover:underline ${tTheme.textClass}`}
-                                >
-                                  #{tag}
-                                </button>
-                              );
-                            })}
-                          </span>
-                        </>
-                      )}
                       {isLive && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -2157,6 +2353,181 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                           </span>
                         </>
                       )}
+
+                      <span aria-hidden="true">·</span>
+
+                      {/* Note Tags + Add Tag Popover */}
+                      <div ref={noteTagMenuRef} className="relative flex flex-wrap items-center gap-1.5">
+                        {activeNote.tags.map((tag) => {
+                          const tTheme = getTaskTagColorTheme(
+                            tag,
+                            customTagColors
+                          );
+                          return (
+                            <span
+                              key={tag}
+                              className={`group inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium ${tTheme.filterInactiveClass}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTagFilter((curr) =>
+                                    curr.toLowerCase() === tag.toLowerCase()
+                                      ? ''
+                                      : tag
+                                  );
+                                  setMobileFilesOpen(true);
+                                }}
+                                className="hover:underline"
+                                title={`Filter vault by #${tag}`}
+                              >
+                                #{tag}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  vault.removeTagFromNote(activeNote.path, tag)
+                                }
+                                className="rounded p-0.5 opacity-60 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
+                                title={`Remove #${tag} from note`}
+                                aria-label={`Remove ${tag} tag`}
+                              >
+                                <X className="size-2.5" />
+                              </button>
+                            </span>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={() => setShowNoteTagMenu((v) => !v)}
+                          aria-expanded={showNoteTagMenu}
+                          className="inline-flex items-center gap-1 rounded-md border border-dashed border-[var(--folio-line)] px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition-colors hover:border-neutral-400 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-neutral-100"
+                          title="Add or manage tags on this note"
+                        >
+                          <Plus className="size-3" />
+                          <span>Add tag</span>
+                        </button>
+
+                        <AnimatePresence>
+                          {showNoteTagMenu && (
+                            <motion.div
+                              initial={{ opacity: 0, y: 4, scale: 0.98 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                              transition={{ duration: 0.14 }}
+                              className="absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-neutral-200 bg-white p-2.5 shadow-xl dark:border-neutral-700 dark:bg-[#242422]"
+                            >
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  handleAssignTagToActiveNote(noteTagDraft);
+                                }}
+                                className="flex items-center gap-1.5"
+                              >
+                                <Hash className="size-3.5 shrink-0 text-neutral-400" />
+                                <input
+                                  autoFocus
+                                  type="text"
+                                  value={noteTagDraft}
+                                  onChange={(e) => setNoteTagDraft(e.target.value)}
+                                  placeholder="Type tag name..."
+                                  className="min-w-0 flex-1 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-xs text-neutral-900 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-[#191918] dark:text-neutral-100"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!noteTagDraft.trim()}
+                                  className="rounded-md folio-primary px-2 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                                >
+                                  Add
+                                </button>
+                              </form>
+
+                              {combinedVaultTags.length > 0 && (
+                                <div className="mt-2.5 max-h-48 space-y-1 overflow-y-auto border-t border-neutral-100 pt-2 dark:border-neutral-800">
+                                  <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                                    Vault Tags
+                                  </div>
+                                  {combinedVaultTags.map((tag) => {
+                                    const tTheme = getTaskTagColorTheme(
+                                      tag,
+                                      customTagColors
+                                    );
+                                    const isApplied = activeNote.tags.some(
+                                      (t) => t.toLowerCase() === tag.toLowerCase()
+                                    );
+                                    return (
+                                      <div key={tag} className="space-y-1">
+                                        <div className="flex items-center justify-between gap-1 rounded-md px-1.5 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (isApplied) {
+                                                vault.removeTagFromNote(
+                                                  activeNote.path,
+                                                  tag
+                                                );
+                                              } else {
+                                                handleAssignTagToActiveNote(tag);
+                                              }
+                                            }}
+                                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                          >
+                                            <span
+                                              className={`size-2 shrink-0 rounded-full ${tTheme.swatchClass}`}
+                                            />
+                                            <span
+                                              className={`truncate text-xs font-medium ${tTheme.textClass}`}
+                                            >
+                                              #{tag}
+                                            </span>
+                                            {isApplied && (
+                                              <Check className="ml-auto size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                            )}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setColorPickerTag((curr) =>
+                                                curr === tag ? null : tag
+                                              )
+                                            }
+                                            className="rounded p-1 text-neutral-400 hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+                                            title={`Change #${tag} color`}
+                                            aria-label={`Change ${tag} color`}
+                                          >
+                                            <Palette className="size-3" />
+                                          </button>
+                                        </div>
+                                        {colorPickerTag === tag && (
+                                          <div className="flex flex-wrap items-center gap-1.5 rounded-md bg-neutral-50 px-2 py-1.5 dark:bg-[#191918]">
+                                            {TASK_TAG_COLOR_PALETTE.map((c) => (
+                                              <button
+                                                key={c.key}
+                                                type="button"
+                                                onClick={() =>
+                                                  handleSetTagColor(tag, c.key)
+                                                }
+                                                title={c.label}
+                                                aria-label={`${c.label} color`}
+                                                className={`size-4 rounded-full ${c.swatchClass} ${
+                                                  tTheme.key === c.key
+                                                    ? 'ring-2 ring-neutral-900 ring-offset-1 dark:ring-white'
+                                                    : 'opacity-80 hover:opacity-100'
+                                                }`}
+                                              />
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
                     </div>
 
                     {/* Collapsible YAML Frontmatter Properties */}
@@ -2213,6 +2584,11 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       <BlockEditor
                         key={activeNote.path}
                         blocks={activeNote.blocks}
+                        tagSuggestions={combinedVaultTags}
+                        onSelectTag={(tag) => {
+                          setTagFilter(tag);
+                          setMobileFilesOpen(true);
+                        }}
                         onChange={(nextBlocks) =>
                           vault.updateNoteBlocks(activeNote.path, nextBlocks)
                         }
@@ -2388,6 +2764,43 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                           <p className="text-xs text-neutral-500 dark:text-neutral-400">
                             Add headings (<code className="font-mono">#</code>,{' '}
                             <code className="font-mono">##</code>) to see the note outline.
+                          </p>
+                        )}
+                      </section>
+
+                      {/* Note Tags */}
+                      <section className="space-y-2 border-t border-[var(--folio-line)] pt-4">
+                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                          <span>Tags</span>
+                          <span className="font-mono tabular-nums text-neutral-400">
+                            {activeNote.tags.length}
+                          </span>
+                        </div>
+                        {activeNote.tags.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {activeNote.tags.map((tag) => {
+                              const tTheme = getTaskTagColorTheme(tag, customTagColors);
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() =>
+                                    setTagFilter((curr) =>
+                                      curr.toLowerCase() === tag.toLowerCase()
+                                        ? ''
+                                        : tag
+                                    )
+                                  }
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${tTheme.filterInactiveClass}`}
+                                >
+                                  #{tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                            Use <code className="font-mono">#tag</code> or <strong>+ Add tag</strong> above.
                           </p>
                         )}
                       </section>

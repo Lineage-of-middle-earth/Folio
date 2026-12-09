@@ -43,6 +43,8 @@ import {
   getNoteBaseName,
   getParentFolderPath,
   resolveWikilinkPath,
+  splitFrontmatter,
+  updateMarkdownNoteTags,
 } from '../lib/obsidianMarkdown';
 
 const AUTOSAVE_PREF_KEY = 'folio_obsidian_autosave_v1';
@@ -93,6 +95,7 @@ export interface ObsidianVaultController {
     canUseLiveFS: boolean;
   };
   allTags: string[];
+  tagCounts: Record<string, number>;
   backlinksForActive: ObsidianBacklinkEntry[];
   dirtyNotesCount: number;
   totalNoteCount: number;
@@ -118,6 +121,8 @@ export interface ObsidianVaultController {
   deselectNote: () => void;
   updateNoteBlocks: (path: string, nextBlocks: DocBlock[]) => void;
   updateNoteRawMarkdown: (path: string, nextRaw: string) => void;
+  addTagToNote: (path: string, tag: string) => void;
+  removeTagFromNote: (path: string, tag: string) => void;
   saveNoteNow: (path: string, vaultId?: string) => Promise<void>;
   reloadNoteFromDisk: (path: string) => Promise<void>;
   createNote: (folderPath: string, name: string) => Promise<string | null>;
@@ -1439,6 +1444,78 @@ export function useObsidianVault({
     [closeTab, onNotify, updateSingleVault]
   );
 
+  const addTagToNote = useCallback(
+    (path: string, tag: string) => {
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      let changed = false;
+      updateSingleVault(vaultId, (curr) => {
+        const note = curr.notesByPath[path];
+        if (!note) return curr;
+        const nextRaw = updateMarkdownNoteTags(note.rawMarkdown, { add: tag });
+        if (nextRaw === note.rawMarkdown) return curr;
+        changed = true;
+        const rebuilt = buildNoteRecordFromMarkdown(
+          path,
+          nextRaw,
+          note.lastModified,
+          { dirty: true, lastSavedAt: note.lastSavedAt }
+        );
+        return {
+          ...curr,
+          notesByPath: {
+            ...curr.notesByPath,
+            [path]: {
+              ...rebuilt,
+              blocks: note.blocks,
+            },
+          },
+        };
+      });
+      if (changed) {
+        scheduleAutoSave(vaultId, path);
+      }
+    },
+    [scheduleAutoSave, updateSingleVault]
+  );
+
+  const removeTagFromNote = useCallback(
+    (path: string, tag: string) => {
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      let changed = false;
+      updateSingleVault(vaultId, (curr) => {
+        const note = curr.notesByPath[path];
+        if (!note) return curr;
+        const nextRaw = updateMarkdownNoteTags(note.rawMarkdown, { remove: tag });
+        if (nextRaw === note.rawMarkdown) return curr;
+        changed = true;
+        const prevBody = splitFrontmatter(note.rawMarkdown).body;
+        const nextBody = splitFrontmatter(nextRaw).body;
+        const rebuilt = buildNoteRecordFromMarkdown(
+          path,
+          nextRaw,
+          note.lastModified,
+          { dirty: true, lastSavedAt: note.lastSavedAt }
+        );
+        return {
+          ...curr,
+          notesByPath: {
+            ...curr.notesByPath,
+            [path]: {
+              ...rebuilt,
+              blocks: prevBody === nextBody ? note.blocks : rebuilt.blocks,
+            },
+          },
+        };
+      });
+      if (changed) {
+        scheduleAutoSave(vaultId, path);
+      }
+    },
+    [scheduleAutoSave, updateSingleVault]
+  );
+
   const downloadNote = useCallback(
     (path: string) => {
       const vaultId = activeVaultIdRef.current;
@@ -1481,19 +1558,23 @@ export function useObsidianVault({
     [createNote, notePaths, selectNote]
   );
 
-  const allTags = useMemo(() => {
+  const { allTags, tagCounts } = useMemo(() => {
     const seen = new Map<string, string>();
+    const counts: Record<string, number> = {};
     Object.values(notesByPath).forEach((note) => {
       note.tags.forEach((t) => {
         const key = t.toLowerCase();
         if (!seen.has(key)) {
           seen.set(key, t);
         }
+        const canonical = seen.get(key)!;
+        counts[canonical] = (counts[canonical] || 0) + 1;
       });
     });
-    return Array.from(seen.values()).sort((a, b) =>
+    const sorted = Array.from(seen.values()).sort((a, b) =>
       a.localeCompare(b, undefined, { sensitivity: 'base' })
     );
+    return { allTags: sorted, tagCounts: counts };
   }, [notesByPath]);
 
   const backlinkIndex = useMemo(
@@ -1587,6 +1668,7 @@ export function useObsidianVault({
     toggleAutoSave,
     capabilities,
     allTags,
+    tagCounts,
     backlinksForActive,
     dirtyNotesCount,
     totalNoteCount,
@@ -1608,6 +1690,8 @@ export function useObsidianVault({
     deselectNote,
     updateNoteBlocks,
     updateNoteRawMarkdown,
+    addTagToNote,
+    removeTagFromNote,
     saveNoteNow,
     reloadNoteFromDisk,
     createNote,

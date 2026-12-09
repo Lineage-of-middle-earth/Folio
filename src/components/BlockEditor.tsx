@@ -13,6 +13,8 @@ import {
   FileText,
   FolderKanban,
   GripVertical,
+  HardDrive,
+  Hash,
   Heading1,
   Heading2,
   Heading3,
@@ -25,6 +27,7 @@ import {
   Quote,
   Sparkles,
   SquareCheck,
+  Table2,
   Trash2,
   Type,
   X,
@@ -32,6 +35,14 @@ import {
 import { DocBlock, DocBlockType, ProjectDocPage } from '../types/workspace';
 import { uid } from '../lib/googleWorkspaceApi';
 import { shouldHandleSpaClick } from '../lib/folioUrls';
+import {
+  isMarkdownTableRow,
+  isMarkdownTableSeparator,
+  parseMarkdownTable,
+  serializeMarkdownTable,
+  STARTER_MARKDOWN_TABLE,
+} from '../lib/markdownTable';
+import { getTaskTagColorTheme, loadCustomTagColors, type TaskTagColorKey } from '../lib/tagColors';
 import { splitInlineWikilinks, useWikiLinks, type WikiLinkSuggestion } from '../lib/wikiLinkContext';
 import { BlockAiBar } from './BlockAiBar';
 
@@ -43,10 +54,12 @@ interface BlockEditorProps {
   documentTitle?: string;
   onCreateSubPage?: (title: string, replaceBlockId?: string) => void;
   onOpenPageDoc?: (docId: string) => void;
+  tagSuggestions?: string[];
+  onSelectTag?: (tag: string) => void;
 }
 
 interface SlashCommandOption {
-  type: DocBlockType | 'ai';
+  type: DocBlockType | 'ai' | 'link';
   label: string;
   shortLabel: string;
   shortcut: string;
@@ -154,6 +167,22 @@ const BLOCK_TYPE_OPTIONS: SlashCommandOption[] = [
     icon: <Minus className="h-3.5 w-3.5" />,
   },
   {
+    type: 'table',
+    label: 'Table',
+    shortLabel: 'Table',
+    shortcut: '/table',
+    hint: 'Editable Markdown table',
+    icon: <Table2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />,
+  },
+  {
+    type: 'link',
+    label: 'Link file or note',
+    shortLabel: 'Link',
+    shortcut: '[[',
+    hint: 'Link to a note, project, doc, or file',
+    icon: <Link2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />,
+  },
+  {
     type: 'page',
     label: 'Page (Sub-document)',
     shortLabel: 'Page',
@@ -171,14 +200,22 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   onCreateSubPage,
   onOpenPageDoc,
   linkedPages,
+  tagSuggestions = [],
+  onSelectTag,
 }) => {
   const wikiLinks = useWikiLinks();
+  const [customTagColors, setCustomTagColors] = useState<Record<string, TaskTagColorKey>>(
+    () => loadCustomTagColors()
+  );
   const [slashBlockId, setSlashBlockId] = useState<string | null>(null);
   const [slashFilter, setSlashFilter] = useState('');
   const [slashIndex, setSlashIndex] = useState(0);
   const [wikiBlockId, setWikiBlockId] = useState<string | null>(null);
   const [wikiFilter, setWikiFilter] = useState('');
   const [wikiIndex, setWikiIndex] = useState(0);
+  const [tagBlockId, setTagBlockId] = useState<string | null>(null);
+  const [tagFilter, setTagFilter] = useState('');
+  const [tagIndex, setTagIndex] = useState(0);
   const [menuBlockId, setMenuBlockId] = useState<string | null>(null);
   const [aiBlockId, setAiBlockId] = useState<string | null>(null);
   const [turnIntoOpen, setTurnIntoOpen] = useState(false);
@@ -211,6 +248,15 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       setActiveBlockId(blocks[0]?.id || null);
     }
   }, [blocks, activeBlockId]);
+
+  // Sync custom tag colors when updated in Obsidian / Tasks
+  useEffect(() => {
+    const onTagColorsUpdated = () => {
+      setCustomTagColors(loadCustomTagColors());
+    };
+    window.addEventListener('folio-tag-colors-updated', onTagColorsUpdated);
+    return () => window.removeEventListener('folio-tag-colors-updated', onTagColorsUpdated);
+  }, []);
 
   // Close block action menu when clicking outside
   useEffect(() => {
@@ -266,6 +312,26 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     updateBlock(block.id, { content: replaced });
     setWikiBlockId(null);
     setWikiFilter('');
+    setFocusBlockId(block.id);
+  };
+
+  const filteredTagSuggestions = React.useMemo(() => {
+    if (tagSuggestions.length === 0) return [];
+    const q = tagFilter.trim().toLowerCase();
+    if (!q) return tagSuggestions.slice(0, 10);
+    return tagSuggestions
+      .filter((t) => t.toLowerCase().includes(q))
+      .slice(0, 10);
+  }, [tagSuggestions, tagFilter]);
+
+  const insertTagSuggestion = (block: DocBlock, tag: string) => {
+    const replaced = block.content.replace(
+      /(^|[\s(])#[A-Za-z0-9_/-]*$/,
+      `$1#${tag} `
+    );
+    updateBlock(block.id, { content: replaced });
+    setTagBlockId(null);
+    setTagFilter('');
     setFocusBlockId(block.id);
   };
 
@@ -362,7 +428,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
   const convertBlockType = (
     blockId: string,
-    type: DocBlockType | 'ai',
+    type: DocBlockType | 'ai' | 'link',
     cleanSlash = false
   ) => {
     const current = blocks.find((b) => b.id === blockId);
@@ -370,6 +436,39 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     const content = cleanSlash
       ? current.content.replace(/\/[^\s]*$/, '').trimStart()
       : current.content;
+
+    if (type === 'link') {
+      const nextContent = current.content.replace(/\/[^\s]*$/, '') + '[[';
+      updateBlock(blockId, { content: nextContent });
+      setSlashBlockId(null);
+      setSlashFilter('');
+      setMenuBlockId(null);
+      setTurnIntoOpen(false);
+      setWikiBlockId(blockId);
+      setWikiFilter('');
+      setWikiIndex(0);
+      setFocusBlockId(blockId);
+      return;
+    }
+
+    if (type === 'table') {
+      let tableContent = STARTER_MARKDOWN_TABLE;
+      const trimmed = content.trim();
+      if (trimmed) {
+        if (trimmed.includes('|')) {
+          const parsed = parseMarkdownTable(trimmed);
+          tableContent = serializeMarkdownTable(parsed.headers, parsed.rows);
+        } else {
+          tableContent = serializeMarkdownTable([trimmed, 'Column 2'], [['', '']]);
+        }
+      }
+      updateBlock(blockId, { type: 'table', content: tableContent });
+      setSlashBlockId(null);
+      setSlashFilter('');
+      setMenuBlockId(null);
+      setTurnIntoOpen(false);
+      return;
+    }
 
     if (type === 'ai') {
       if (cleanSlash) {
@@ -475,6 +574,26 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       return;
     }
 
+    // Auto-convert pasted GFM Markdown pipe table
+    if (block.type === 'paragraph' && val.includes('\n')) {
+      const nonEmptyLines = val
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (
+        nonEmptyLines.length >= 2 &&
+        isMarkdownTableRow(nonEmptyLines[0]) &&
+        isMarkdownTableSeparator(nonEmptyLines[1])
+      ) {
+        const parsed = parseMarkdownTable(val);
+        updateBlock(block.id, {
+          type: 'table',
+          content: serializeMarkdownTable(parsed.headers, parsed.rows),
+        });
+        return;
+      }
+    }
+
     updateBlock(block.id, { content: val });
 
     // Slash command trigger
@@ -497,6 +616,20 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     } else if (wikiBlockId === block.id) {
       setWikiBlockId(null);
       setWikiFilter('');
+    }
+
+    // Inline #tag trigger (only when tagSuggestions provided and not typing heading)
+    const tagMatch =
+      tagSuggestions.length > 0 && block.type !== 'code'
+        ? val.match(/(?:^|[\s(])#([A-Za-z0-9_/-]*)$/)
+        : null;
+    if (tagMatch) {
+      setTagBlockId(block.id);
+      setTagFilter(tagMatch[1] || '');
+      setTagIndex(0);
+    } else if (tagBlockId === block.id) {
+      setTagBlockId(null);
+      setTagFilter('');
     }
   };
 
@@ -560,6 +693,35 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         e.preventDefault();
         setWikiBlockId(null);
         setWikiFilter('');
+        return;
+      }
+    }
+
+    // 1c. Tag # autocomplete keyboard navigation
+    if (tagBlockId === block.id && filteredTagSuggestions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setTagIndex((i) => (i + 1) % filteredTagSuggestions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setTagIndex(
+          (i) =>
+            (i - 1 + filteredTagSuggestions.length) %
+            filteredTagSuggestions.length
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        insertTagSuggestion(block, filteredTagSuggestions[tagIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTagBlockId(null);
+        setTagFilter('');
         return;
       }
     }
@@ -865,7 +1027,9 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                               {availableOptions
                                 .filter(
                                   (opt): opt is SlashCommandOption & { type: DocBlockType } =>
-                                    opt.type !== 'page' && opt.type !== 'ai'
+                                    opt.type !== 'page' &&
+                                    opt.type !== 'ai' &&
+                                    opt.type !== 'link'
                                 )
                                 .map((opt) => (
                                   <button
@@ -982,7 +1146,157 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
               {/* Block Content */}
               <div className="relative min-w-0 flex-1">
-                {block.type === 'divider' ? (
+                {block.type === 'table' ? (
+                  (() => {
+                    const parsed = parseMarkdownTable(block.content);
+                    const commitTable = (nextHeaders: string[], nextRows: string[][]) => {
+                      updateBlock(block.id, {
+                        content: serializeMarkdownTable(nextHeaders, nextRows),
+                      });
+                    };
+                    const handleHeaderChange = (colIdx: number, val: string) => {
+                      const nextHeaders = parsed.headers.map((h, i) =>
+                        i === colIdx ? val : h
+                      );
+                      commitTable(nextHeaders, parsed.rows);
+                    };
+                    const handleCellChange = (
+                      rowIdx: number,
+                      colIdx: number,
+                      val: string
+                    ) => {
+                      const nextRows = parsed.rows.map((r, ri) =>
+                        ri === rowIdx ? r.map((c, ci) => (ci === colIdx ? val : c)) : r
+                      );
+                      commitTable(parsed.headers, nextRows);
+                    };
+                    const handleAddRow = () => {
+                      const emptyRow = Array.from(
+                        { length: parsed.headers.length },
+                        () => ''
+                      );
+                      commitTable(parsed.headers, [...parsed.rows, emptyRow]);
+                    };
+                    const handleDeleteRow = (rowIdx: number) => {
+                      const nextRows = parsed.rows.filter((_, ri) => ri !== rowIdx);
+                      commitTable(parsed.headers, nextRows);
+                    };
+                    const handleAddColumn = () => {
+                      const nextHeaders = [
+                        ...parsed.headers,
+                        `Column ${parsed.headers.length + 1}`,
+                      ];
+                      const nextRows = parsed.rows.map((r) => [...r, '']);
+                      commitTable(nextHeaders, nextRows);
+                    };
+                    const handleDeleteColumn = (colIdx: number) => {
+                      if (parsed.headers.length <= 1) return;
+                      const nextHeaders = parsed.headers.filter((_, ci) => ci !== colIdx);
+                      const nextRows = parsed.rows.map((r) =>
+                        r.filter((_, ci) => ci !== colIdx)
+                      );
+                      commitTable(nextHeaders, nextRows);
+                    };
+
+                    return (
+                      <div
+                        className="my-1.5 overflow-hidden rounded-lg border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[#191918]"
+                        onFocus={() => setActiveBlockId(block.id)}
+                      >
+                        <div className="overflow-x-auto">
+                          <table className="w-full border-collapse text-left text-sm">
+                            <thead>
+                              <tr className="border-b border-neutral-200 bg-[#F8F8F7] dark:border-neutral-800 dark:bg-[#20201E]">
+                                {parsed.headers.map((header, colIdx) => (
+                                  <th
+                                    key={colIdx}
+                                    className="group/col relative min-w-[120px] border-r border-neutral-200 p-0 last:border-r-0 dark:border-neutral-800"
+                                  >
+                                    <div className="flex items-center">
+                                      <input
+                                        type="text"
+                                        value={header}
+                                        onChange={(e) =>
+                                          handleHeaderChange(colIdx, e.target.value)
+                                        }
+                                        placeholder={`Column ${colIdx + 1}`}
+                                        className="w-full bg-transparent px-3 py-2 text-xs font-semibold text-[#191918] outline-none placeholder:text-neutral-400 focus:bg-blue-50/40 dark:text-[#EDEDEC] dark:placeholder:text-neutral-600 dark:focus:bg-blue-950/20"
+                                      />
+                                      {parsed.headers.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteColumn(colIdx)}
+                                          title="Remove column"
+                                          aria-label="Remove column"
+                                          className="mr-1 rounded p-0.5 text-neutral-400 opacity-0 transition-opacity hover:bg-neutral-200 hover:text-red-500 group-hover/col:opacity-100 dark:hover:bg-neutral-700"
+                                        >
+                                          <X className="h-3 w-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </th>
+                                ))}
+                                <th className="w-8 bg-[#F8F8F7] p-0 dark:bg-[#20201E]" />
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
+                              {parsed.rows.map((row, rowIdx) => (
+                                <tr
+                                  key={rowIdx}
+                                  className="group/row transition-colors hover:bg-neutral-50/70 dark:hover:bg-neutral-900/40"
+                                >
+                                  {parsed.headers.map((_, colIdx) => (
+                                    <td
+                                      key={colIdx}
+                                      className="border-r border-neutral-200 p-0 last:border-r-0 dark:border-neutral-800"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={row[colIdx] ?? ''}
+                                        onChange={(e) =>
+                                          handleCellChange(rowIdx, colIdx, e.target.value)
+                                        }
+                                        placeholder="—"
+                                        className="w-full bg-transparent px-3 py-1.5 text-sm text-[#191918] outline-none placeholder:text-neutral-300 focus:bg-blue-50/40 dark:text-[#EDEDEC] dark:placeholder:text-neutral-700 dark:focus:bg-blue-950/20"
+                                      />
+                                    </td>
+                                  ))}
+                                  <td className="w-8 px-1 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteRow(rowIdx)}
+                                      title="Delete row"
+                                      aria-label="Delete row"
+                                      className="rounded p-1 text-neutral-400 opacity-0 transition-opacity hover:bg-neutral-200 hover:text-red-500 group-hover/row:opacity-100 dark:hover:bg-neutral-800"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="flex items-center gap-2 border-t border-neutral-200 bg-[#F8F8F7]/70 px-2.5 py-1 text-[11px] text-neutral-500 dark:border-neutral-800 dark:bg-[#20201E]/60 dark:text-neutral-400">
+                          <button
+                            type="button"
+                            onClick={handleAddRow}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                          >
+                            <Plus className="h-3 w-3" /> Row
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAddColumn}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                          >
+                            <Plus className="h-3 w-3" /> Column
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : block.type === 'divider' ? (
                   <div className="flex items-center gap-2 py-3">
                     <hr className="flex-1 border-neutral-200 dark:border-neutral-800" />
                   </div>
@@ -1096,15 +1410,69 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
                     {(() => {
                       const hasInlineLinks =
-                        block.type !== 'code' && /\[\[[^\[\]\n]+\]\]/.test(block.content);
+                        block.type !== 'code' &&
+                        (/\[\[[^\[\]\n]+\]\]/.test(block.content) ||
+                          /\[[^\]\n]+\]\([^)\s\n]+\)/.test(block.content) ||
+                          /(?:^|[\s(])#[A-Za-z][A-Za-z0-9_/-]*/.test(block.content));
                       const isEditingThisBlock = focusedBlockId === block.id;
                       const showLivePreview = hasInlineLinks && !isEditingThisBlock;
                       const segments = hasInlineLinks
                         ? splitInlineWikilinks(block.content)
                         : [];
                       const inlineLinksOnly = segments.filter(
-                        (s): s is Extract<typeof segments[number], { kind: 'wikilink' }> =>
-                          s.kind === 'wikilink'
+                        (
+                          s
+                        ): s is Extract<
+                          typeof segments[number],
+                          { kind: 'wikilink' | 'extlink' }
+                        > => s.kind === 'wikilink' || s.kind === 'extlink'
+                      );
+
+                      const renderTagElement = (
+                        seg: Extract<typeof segments[number], { kind: 'tag' }>,
+                        keyIdx: number
+                      ) => {
+                        const theme = getTaskTagColorTheme(seg.tag, customTagColors);
+                        return (
+                          <button
+                            key={keyIdx}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onSelectTag) {
+                                onSelectTag(seg.tag);
+                              } else {
+                                setFocusBlockId(block.id);
+                              }
+                            }}
+                            title={
+                              onSelectTag
+                                ? `Filter vault by #${seg.tag}`
+                                : `#${seg.tag}`
+                            }
+                            className={`inline-flex items-center rounded px-1.5 py-0.2 text-[0.9em] font-medium transition-colors ${theme.filterInactiveClass}`}
+                          >
+                            #{seg.tag}
+                          </button>
+                        );
+                      };
+
+                      const renderExternalLinkElement = (
+                        seg: Extract<typeof segments[number], { kind: 'extlink' }>,
+                        keyIdx: number
+                      ) => (
+                        <a
+                          key={keyIdx}
+                          href={seg.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          title={seg.href}
+                          className="inline-flex items-baseline gap-1 rounded px-1 py-0.2 font-medium text-blue-600 underline decoration-blue-400/60 underline-offset-4 transition-colors hover:bg-blue-50 hover:decoration-blue-600 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                        >
+                          <ExternalLink className="size-3 shrink-0 self-center opacity-75" aria-hidden="true" />
+                          <span>{seg.label}</span>
+                        </a>
                       );
 
                       const renderLinkElement = (
@@ -1114,7 +1482,8 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         const resolved = wikiLinks?.resolveTarget(seg.target);
                         const exists = resolved?.exists ?? false;
                         const displayLabel = seg.alias || seg.target;
-                        const isProject = resolved?.kind === 'project';
+                        const kind = resolved?.kind ?? 'note';
+                        const isProject = kind === 'project';
                         const linkClasses = exists
                           ? 'inline-flex items-baseline gap-1 rounded px-1 py-0.2 font-medium text-blue-600 underline decoration-blue-400/60 underline-offset-4 transition-colors hover:bg-blue-50 hover:decoration-blue-600 dark:text-blue-400 dark:hover:bg-blue-950/40'
                           : 'inline-flex items-baseline gap-1 rounded px-1 py-0.2 font-medium text-violet-600 underline decoration-dashed decoration-violet-400/70 underline-offset-4 transition-colors hover:bg-violet-50 dark:text-violet-400 dark:hover:bg-violet-950/40';
@@ -1122,8 +1491,23 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         const tooltip = exists
                           ? isProject
                             ? `Open project "${resolved?.label || seg.target}"`
+                            : kind === 'doc'
+                            ? `Open document "${resolved?.label || seg.target}"`
+                            : kind === 'file'
+                            ? `Open file "${resolved?.label || seg.target}"`
                             : `Open "${seg.target}"`
                           : `Create & open "${seg.target}.md"`;
+
+                        const linkIcon =
+                          kind === 'project' ? (
+                            <FolderKanban className="size-3.5 shrink-0 self-center" aria-hidden="true" />
+                          ) : kind === 'file' ? (
+                            <HardDrive className="size-3.5 shrink-0 self-center opacity-80" aria-hidden="true" />
+                          ) : kind === 'doc' ? (
+                            <FileText className="size-3.5 shrink-0 self-center opacity-80" aria-hidden="true" />
+                          ) : (
+                            <Link2 className="size-3 shrink-0 self-center opacity-75" aria-hidden="true" />
+                          );
 
                         if (resolved?.href && wikiLinks) {
                           return (
@@ -1144,11 +1528,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                               title={tooltip}
                               className={linkClasses}
                             >
-                              {isProject ? (
-                                <FolderKanban className="size-3.5 shrink-0 self-center" aria-hidden="true" />
-                              ) : (
-                                <Link2 className="size-3 shrink-0 self-center opacity-75" aria-hidden="true" />
-                              )}
+                              {linkIcon}
                               <span>{displayLabel}</span>
                             </a>
                           );
@@ -1176,7 +1556,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                             title={tooltip}
                             className={linkClasses}
                           >
-                            <Link2 className="size-3 shrink-0 self-center opacity-75" aria-hidden="true" />
+                            {linkIcon}
                             <span>{displayLabel}</span>
                           </button>
                         );
@@ -1204,6 +1584,10 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                               {segments.map((seg, segIdx) =>
                                 seg.kind === 'text' ? (
                                   <React.Fragment key={segIdx}>{seg.value}</React.Fragment>
+                                ) : seg.kind === 'tag' ? (
+                                  renderTagElement(seg, segIdx)
+                                ) : seg.kind === 'extlink' ? (
+                                  renderExternalLinkElement(seg, segIdx)
                                 ) : (
                                   renderLinkElement(seg, segIdx)
                                 )
@@ -1269,7 +1653,9 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                                   key={`${seg.raw}-${idx}`}
                                   onMouseDown={(e) => e.preventDefault()}
                                 >
-                                  {renderLinkElement(seg, idx)}
+                                  {seg.kind === 'extlink'
+                                    ? renderExternalLinkElement(seg, idx)
+                                    : renderLinkElement(seg, idx)}
                                 </span>
                               ))}
                             </div>
@@ -1372,6 +1758,10 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                               <div className="flex min-w-0 items-center gap-2">
                                 {item.kind === 'project' ? (
                                   <FolderKanban className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                ) : item.kind === 'file' ? (
+                                  <HardDrive className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                                ) : item.kind === 'doc' ? (
+                                  <FileText className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
                                 ) : (
                                   <FileText className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
                                 )}
@@ -1392,6 +1782,47 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                             </button>
                           ))
                         )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Tag # Autocomplete Menu */}
+                <AnimatePresence>
+                  {tagBlockId === block.id && filteredTagSuggestions.length > 0 && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="absolute left-0 top-full z-30 mt-1 w-64 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl dark:border-neutral-700 dark:bg-[#242422]"
+                    >
+                      <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-neutral-400">
+                        <span>Insert tag</span>
+                        <span className="font-mono text-[10px]">↑↓ Enter</span>
+                      </div>
+                      <div className="max-h-52 overflow-y-auto">
+                        {filteredTagSuggestions.map((tagName, idx) => {
+                          const tTheme = getTaskTagColorTheme(tagName, customTagColors);
+                          return (
+                            <button
+                              key={tagName}
+                              type="button"
+                              onClick={() => insertTagSuggestion(block, tagName)}
+                              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                idx === tagIndex
+                                  ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100'
+                                  : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                              }`}
+                            >
+                              <Hash className="size-3 shrink-0 opacity-60" />
+                              <span className={`font-medium ${tTheme.textClass}`}>
+                                {tagName}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </motion.div>
                   )}

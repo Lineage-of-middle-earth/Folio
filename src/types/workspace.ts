@@ -32,6 +32,7 @@ export type DocBlockType =
   | 'quote'
   | 'code'
   | 'divider'
+  | 'table'
   | 'page';
 
 export interface DocBlock {

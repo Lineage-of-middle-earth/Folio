@@ -5,6 +5,12 @@ import {
   ObsidianWikilink,
 } from '../types/workspace';
 import { uid } from './googleWorkspaceApi';
+import {
+  isMarkdownTableRow,
+  isMarkdownTableSeparator,
+  parseMarkdownTable,
+  serializeMarkdownTable,
+} from './markdownTable';
 
 /**
  * Splits leading YAML frontmatter (`---\n...\n---`) from the Markdown body
@@ -147,6 +153,139 @@ export function extractTagsFromMarkdown(
   return Array.from(seen.values());
 }
 
+export function normalizeObsidianTag(rawTag: string): string {
+  return rawTag
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/\s+/g, '-')
+    .replace(/[^\p{L}\p{N}_/-]/gu, '')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+function parseFrontmatterTagList(frontmatter: string): string[] {
+  if (!frontmatter.trim()) return [];
+  const props = parseFrontmatterProperties(frontmatter);
+  const seen = new Map<string, string>();
+  for (const p of props) {
+    if (p.key.toLowerCase() === 'tags' || p.key.toLowerCase() === 'tag') {
+      p.value
+        .split(/[\s,]+/)
+        .map(normalizeObsidianTag)
+        .filter(Boolean)
+        .forEach((t) => {
+          const k = t.toLowerCase();
+          if (!seen.has(k)) seen.set(k, t);
+        });
+    }
+  }
+  return Array.from(seen.values());
+}
+
+function replaceFrontmatterTagsSection(
+  frontmatter: string,
+  nextTags: string[]
+): string {
+  if (!frontmatter.trim()) {
+    if (nextTags.length === 0) return '';
+    return `---\ntags:\n${nextTags.map((t) => `  - ${t}`).join('\n')}\n---`;
+  }
+
+  const lines = frontmatter
+    .replace(/^---\s*\n?/, '')
+    .replace(/\n?---\s*$/, '')
+    .split('\n');
+
+  const outLines: string[] = [];
+  let skippingTagList = false;
+  let insertedTags = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (skippingTagList) {
+      if (/^\s+-\s+/.test(line) || /^\s*$/.test(line)) {
+        continue;
+      }
+      skippingTagList = false;
+    }
+
+    const kvMatch = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (
+      kvMatch &&
+      (kvMatch[1].toLowerCase() === 'tags' || kvMatch[1].toLowerCase() === 'tag')
+    ) {
+      if (!kvMatch[2].trim()) {
+        skippingTagList = true;
+      }
+      if (!insertedTags && nextTags.length > 0) {
+        outLines.push('tags:');
+        nextTags.forEach((t) => outLines.push(`  - ${t}`));
+        insertedTags = true;
+      }
+      continue;
+    }
+
+    outLines.push(line);
+  }
+
+  if (!insertedTags && nextTags.length > 0) {
+    outLines.push('tags:');
+    nextTags.forEach((t) => outLines.push(`  - ${t}`));
+  }
+
+  if (outLines.every((l) => !l.trim())) {
+    return '';
+  }
+
+  return `---\n${outLines.join('\n')}\n---`;
+}
+
+/**
+ * Adds or removes a tag from an Obsidian Markdown note (preserving frontmatter & body).
+ */
+export function updateMarkdownNoteTags(
+  rawMarkdown: string,
+  action: { add?: string; remove?: string }
+): string {
+  const { frontmatter, body } = splitFrontmatter(rawMarkdown);
+  const currentFmTags = parseFrontmatterTagList(frontmatter);
+  let nextFmTags = [...currentFmTags];
+  let nextBody = body;
+
+  if (action.add) {
+    const clean = normalizeObsidianTag(action.add);
+    if (clean && !/^\d+$/.test(clean)) {
+      const exists = nextFmTags.some((t) => t.toLowerCase() === clean.toLowerCase());
+      if (!exists) {
+        nextFmTags.push(clean);
+      }
+    }
+  }
+
+  if (action.remove) {
+    const clean = normalizeObsidianTag(action.remove);
+    if (clean) {
+      const targetLower = clean.toLowerCase();
+      nextFmTags = nextFmTags.filter((t) => t.toLowerCase() !== targetLower);
+      // Also strip matching inline #tag occurrences outside code blocks
+      const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const inlineRegex = new RegExp(`(^|[\\s(])#${escaped}(?=$|[\\s.,;:!?)])`, 'gi');
+      nextBody = nextBody
+        .split('\n')
+        .map((line) =>
+          line.replace(inlineRegex, '$1').replace(/[ \t]{2,}/g, ' ').trimEnd()
+        )
+        .join('\n');
+    }
+  }
+
+  const nextFrontmatter = replaceFrontmatterTagsSection(frontmatter, nextFmTags);
+  const trimmedBody = nextBody.replace(/^\n+/, '');
+  if (nextFrontmatter) {
+    return trimmedBody ? `${nextFrontmatter}\n\n${trimmedBody}` : `${nextFrontmatter}\n`;
+  }
+  return trimmedBody;
+}
+
 /**
  * Extracts unique Obsidian [[wikilinks]] from Markdown body.
  */
@@ -218,6 +357,27 @@ export function markdownToBlocks(body: string): DocBlock[] {
         id: uid('blk'),
         type: 'code',
         content: codeLines.join('\n'),
+      });
+      continue;
+    }
+
+    // Markdown GFM Table (| col1 | col2 | followed by | --- | --- |)
+    if (
+      isMarkdownTableRow(line) &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1])
+    ) {
+      const tableLines: string[] = [line, lines[i + 1]];
+      i += 2;
+      while (i < lines.length && isMarkdownTableRow(lines[i])) {
+        tableLines.push(lines[i]);
+        i++;
+      }
+      const parsed = parseMarkdownTable(tableLines.join('\n'));
+      blocks.push({
+        id: uid('blk'),
+        type: 'table',
+        content: serializeMarkdownTable(parsed.headers, parsed.rows),
       });
       continue;
     }
@@ -399,6 +559,9 @@ export function blocksToMarkdown(
         break;
       case 'divider':
         outLines.push('---');
+        break;
+      case 'table':
+        outLines.push(block.content);
         break;
       case 'page':
         outLines.push(`[[${block.content || 'Untitled'}]]`);
