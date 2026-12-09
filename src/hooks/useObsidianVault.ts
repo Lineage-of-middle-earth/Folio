@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DocBlock,
   ObsidianBacklinkEntry,
+  ObsidianBaseRecord,
   ObsidianConnectionMode,
   ObsidianNoteRecord,
   ObsidianOpenTab,
@@ -16,6 +17,7 @@ import {
   buildVaultTreeFromPaths,
   collectFolderPaths,
   countFoldersInTree,
+  createBaseOnDisk,
   createFolderOnDisk,
   createNoteOnDisk,
   deleteNoteOnDisk,
@@ -44,8 +46,10 @@ import {
   getParentFolderPath,
   resolveWikilinkPath,
   splitFrontmatter,
+  updateMarkdownFrontmatterProperty,
   updateMarkdownNoteTags,
 } from '../lib/obsidianMarkdown';
+import { DEFAULT_OBSIDIAN_BASE_YAML } from '../lib/obsidianBase';
 
 const AUTOSAVE_PREF_KEY = 'folio_obsidian_autosave_v1';
 const ACTIVE_VAULT_PREF_KEY = 'folio_obsidian_active_vault_v1';
@@ -67,6 +71,8 @@ interface VaultInstanceState {
   tree: ObsidianVaultNode[];
   notePaths: string[];
   notesByPath: Record<string, ObsidianNoteRecord>;
+  basePaths: string[];
+  baseFilesByPath: Record<string, ObsidianBaseRecord>;
   activeNotePath: string | null;
   addedAt: number;
   lastOpenedAt: number;
@@ -81,8 +87,11 @@ export interface ObsidianVaultController {
   folderPaths: string[];
   notePaths: string[];
   notesByPath: Record<string, ObsidianNoteRecord>;
+  basePaths: string[];
+  baseFilesByPath: Record<string, ObsidianBaseRecord>;
   activeNotePath: string | null;
   activeNote: ObsidianNoteRecord | null;
+  activeBase: ObsidianBaseRecord | null;
   isScanning: boolean;
   isLoadingNote: boolean;
   error: string | null;
@@ -123,6 +132,10 @@ export interface ObsidianVaultController {
   updateNoteRawMarkdown: (path: string, nextRaw: string) => void;
   addTagToNote: (path: string, tag: string) => void;
   removeTagFromNote: (path: string, tag: string) => void;
+  updateNoteProperty: (path: string, key: string, value: string) => void;
+  createBaseFile: (folderPath: string, name: string, initialContent?: string) => Promise<string | null>;
+  updateBaseRaw: (path: string, nextRaw: string) => void;
+  saveBaseNow: (path: string) => Promise<void>;
   saveNoteNow: (path: string, vaultId?: string) => Promise<void>;
   reloadNoteFromDisk: (path: string) => Promise<void>;
   createNote: (folderPath: string, name: string) => Promise<string | null>;
@@ -265,7 +278,7 @@ export function useObsidianVault({
 
   const clearError = useCallback(() => setError(null), []);
 
-  // Load note content lazily in live-fs mode
+  // Load note or .base content lazily in live-fs mode
   const loadNoteFromHandle = useCallback(
     async (
       vaultId: string,
@@ -274,6 +287,38 @@ export function useObsidianVault({
     ): Promise<ObsidianNoteRecord | null> => {
       const vault = vaultStatesRef.current[vaultId];
       if (!vault) return null;
+
+      if (path.toLowerCase().endsWith('.base')) {
+        const existingBase = vault.baseFilesByPath[path];
+        if ((!forceReload && existingBase?.dirty) || vault.mode !== 'live-fs') {
+          return null;
+        }
+        const handle = vault.fileHandles[path];
+        if (!handle) return null;
+        try {
+          const { content, lastModified } = await readMarkdownFromHandle(handle);
+          const baseRec: ObsidianBaseRecord = {
+            path,
+            title: path.split('/').pop()?.replace(/\.base$/i, '') || path,
+            rawContent: content,
+            dirty: false,
+            isSaving: false,
+            lastSavedAt: new Date(lastModified).toISOString(),
+            lastModified,
+          };
+          updateSingleVault(vaultId, (curr) => ({
+            ...curr,
+            baseFilesByPath: { ...curr.baseFilesByPath, [path]: baseRec },
+          }));
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? `Could not read "${path}": ${err.message}`
+              : `Could not read "${path}".`
+          );
+        }
+        return null;
+      }
 
       const existing = vault.notesByPath[path];
       if (!forceReload && existing && existing.dirty) {
@@ -387,6 +432,16 @@ export function useObsidianVault({
             }
           });
         }
+        const mergedBases: Record<string, ObsidianBaseRecord> = {
+          ...scanned.baseFilesByPath,
+        };
+        if (prevVault) {
+          Object.entries(prevVault.baseFilesByPath).forEach(([p, rec]) => {
+            if (rec.dirty && mergedBases[p]) {
+              mergedBases[p] = rec;
+            }
+          });
+        }
 
         const candidatePath =
           (preferredNotePath && scanned.fileHandles[preferredNotePath]
@@ -396,6 +451,7 @@ export function useObsidianVault({
             ? prevVault.activeNotePath
             : null) ||
           scanned.notePaths[0] ||
+          scanned.basePaths[0] ||
           null;
 
         const now = Date.now();
@@ -409,6 +465,8 @@ export function useObsidianVault({
           tree: scanned.tree,
           notePaths: scanned.notePaths,
           notesByPath: retainedNotes,
+          basePaths: scanned.basePaths,
+          baseFilesByPath: mergedBases,
           activeNotePath: candidatePath,
           addedAt: prevVault?.addedAt ?? addedAt,
           lastOpenedAt: now,
@@ -481,6 +539,8 @@ export function useObsidianVault({
           tree: [],
           notePaths: [],
           notesByPath: {},
+          basePaths: [],
+          baseFilesByPath: {},
           activeNotePath: entry.id === chosenId ? initialNotePath : null,
           addedAt: entry.addedAt,
           lastOpenedAt: entry.lastOpenedAt,
@@ -652,9 +712,10 @@ export function useObsidianVault({
 
         const firstNote =
           (existingMatch?.activeNotePath &&
-          imported.notesByPath[existingMatch.activeNotePath]
+          (imported.notesByPath[existingMatch.activeNotePath] ||
+            imported.baseFilesByPath[existingMatch.activeNotePath])
             ? existingMatch.activeNotePath
-            : imported.notePaths[0]) || null;
+            : imported.notePaths[0] || imported.basePaths[0]) || null;
 
         const nextVault: VaultInstanceState = {
           id: vaultId,
@@ -666,6 +727,8 @@ export function useObsidianVault({
           tree: imported.tree,
           notePaths: imported.notePaths,
           notesByPath: imported.notesByPath,
+          basePaths: imported.basePaths,
+          baseFilesByPath: imported.baseFilesByPath,
           activeNotePath: firstNote,
           addedAt: existingMatch?.addedAt ?? now,
           lastOpenedAt: now,
@@ -926,8 +989,89 @@ export function useObsidianVault({
       const vaultId = explicitVaultId || activeVaultIdRef.current;
       if (!vaultId) return;
       const vault = vaultStatesRef.current[vaultId];
+      if (!vault) return;
+
+      if (path.toLowerCase().endsWith('.base')) {
+        const baseRec = vault.baseFilesByPath[path];
+        if (!baseRec) return;
+        const timerKey = makeTimerKey(vaultId, path);
+        if (autoSaveTimersRef.current[timerKey]) {
+          window.clearTimeout(autoSaveTimersRef.current[timerKey]);
+          delete autoSaveTimersRef.current[timerKey];
+        }
+        if (vault.mode === 'fallback-import') {
+          const blob = new Blob([baseRec.rawContent], {
+            type: 'text/yaml;charset=utf-8',
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${baseRec.title}.base`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          onNotify?.(`Downloaded "${baseRec.title}.base"`);
+          return;
+        }
+        const handle = vault.fileHandles[path];
+        if (!handle) return;
+        updateSingleVault(vaultId, (curr) =>
+          curr.baseFilesByPath[path]
+            ? {
+                ...curr,
+                baseFilesByPath: {
+                  ...curr.baseFilesByPath,
+                  [path]: { ...curr.baseFilesByPath[path], isSaving: true },
+                },
+              }
+            : curr
+        );
+        try {
+          const snapshot = baseRec.rawContent;
+          const updatedMtime = await writeMarkdownToHandle(handle, snapshot);
+          const nowIso = new Date().toISOString();
+          updateSingleVault(vaultId, (curr) => {
+            const currentBase = curr.baseFilesByPath[path];
+            if (!currentBase) return curr;
+            const stillMatches = currentBase.rawContent === snapshot;
+            return {
+              ...curr,
+              baseFilesByPath: {
+                ...curr.baseFilesByPath,
+                [path]: {
+                  ...currentBase,
+                  isSaving: false,
+                  dirty: stillMatches ? false : currentBase.dirty,
+                  lastSavedAt: nowIso,
+                  lastModified: updatedMtime,
+                },
+              },
+            };
+          });
+        } catch (err) {
+          updateSingleVault(vaultId, (curr) =>
+            curr.baseFilesByPath[path]
+              ? {
+                  ...curr,
+                  baseFilesByPath: {
+                    ...curr.baseFilesByPath,
+                    [path]: { ...curr.baseFilesByPath[path], isSaving: false },
+                  },
+                }
+              : curr
+          );
+          setError(
+            err instanceof Error
+              ? `Failed to save "${path}": ${err.message}`
+              : `Failed to save "${path}".`
+          );
+        }
+        return;
+      }
+
       const note = vault?.notesByPath[path];
-      if (!vault || !note) return;
+      if (!note) return;
 
       const timerKey = makeTimerKey(vaultId, path);
       if (autoSaveTimersRef.current[timerKey]) {
@@ -1172,6 +1316,7 @@ export function useObsidianVault({
             fileHandles: scanned.fileHandles,
             tree: scanned.tree,
             notePaths: scanned.notePaths,
+            basePaths: scanned.basePaths,
             notesByPath: { ...v.notesByPath, [created.path]: record },
             activeNotePath: created.path,
           }));
@@ -1204,7 +1349,7 @@ export function useObsidianVault({
           extraFolders: nextFolders,
           notePaths: nextPaths,
           notesByPath: { ...v.notesByPath, [targetPath]: record },
-          tree: buildVaultTreeFromPaths(nextPaths, nextFolders),
+          tree: buildVaultTreeFromPaths([...nextPaths, ...v.basePaths], nextFolders),
           activeNotePath: targetPath,
         };
       });
@@ -1248,6 +1393,7 @@ export function useObsidianVault({
             fileHandles: scanned.fileHandles,
             tree: scanned.tree,
             notePaths: scanned.notePaths,
+            basePaths: scanned.basePaths,
           }));
           onNotify?.(`Created folder "${relPath}"`);
           return relPath;
@@ -1264,7 +1410,7 @@ export function useObsidianVault({
         return {
           ...v,
           extraFolders: nextFolders,
-          tree: buildVaultTreeFromPaths(v.notePaths, nextFolders),
+          tree: buildVaultTreeFromPaths([...v.notePaths, ...v.basePaths], nextFolders),
         };
       });
       onNotify?.(`Created folder "${relPath}"`);
@@ -1317,6 +1463,7 @@ export function useObsidianVault({
               fileHandles: scanned.fileHandles,
               tree: scanned.tree,
               notePaths: scanned.notePaths,
+              basePaths: scanned.basePaths,
               notesByPath: nextNotes,
               activeNotePath:
                 v.activeNotePath === oldPath ? renamed.newPath : v.activeNotePath,
@@ -1356,7 +1503,7 @@ export function useObsidianVault({
           ...v,
           notePaths: nextPaths,
           notesByPath: nextNotes,
-          tree: buildVaultTreeFromPaths(nextPaths, v.extraFolders),
+          tree: buildVaultTreeFromPaths([...nextPaths, ...v.basePaths], v.extraFolders),
           activeNotePath:
             v.activeNotePath === oldPath ? nextPath : v.activeNotePath,
         };
@@ -1393,15 +1540,19 @@ export function useObsidianVault({
           updateSingleVault(vaultId, (v) => {
             const nextNotes = { ...v.notesByPath };
             delete nextNotes[path];
+            const nextBases = { ...v.baseFilesByPath };
+            delete nextBases[path];
             return {
               ...v,
               fileHandles: scanned.fileHandles,
               tree: scanned.tree,
               notePaths: scanned.notePaths,
+              basePaths: scanned.basePaths,
               notesByPath: nextNotes,
+              baseFilesByPath: nextBases,
               activeNotePath:
                 v.activeNotePath === path
-                  ? scanned.notePaths[0] || null
+                  ? scanned.notePaths[0] || scanned.basePaths[0] || null
                   : v.activeNotePath,
             };
           });
@@ -1421,16 +1572,26 @@ export function useObsidianVault({
       }
 
       updateSingleVault(vaultId, (v) => {
-        const nextPaths = v.notePaths.filter((p) => p !== path);
+        const isBase = path.toLowerCase().endsWith('.base');
+        const nextPaths = isBase ? v.notePaths : v.notePaths.filter((p) => p !== path);
+        const nextBasePaths = isBase
+          ? v.basePaths.filter((p) => p !== path)
+          : v.basePaths;
         const nextNotes = { ...v.notesByPath };
         delete nextNotes[path];
+        const nextBases = { ...v.baseFilesByPath };
+        delete nextBases[path];
         return {
           ...v,
           notePaths: nextPaths,
+          basePaths: nextBasePaths,
           notesByPath: nextNotes,
-          tree: buildVaultTreeFromPaths(nextPaths, v.extraFolders),
+          baseFilesByPath: nextBases,
+          tree: buildVaultTreeFromPaths([...nextPaths, ...nextBasePaths], v.extraFolders),
           activeNotePath:
-            v.activeNotePath === path ? nextPaths[0] || null : v.activeNotePath,
+            v.activeNotePath === path
+              ? nextPaths[0] || nextBasePaths[0] || null
+              : v.activeNotePath,
         };
       });
       const closingTab = openTabsRef.current.find(
@@ -1516,6 +1677,179 @@ export function useObsidianVault({
     [scheduleAutoSave, updateSingleVault]
   );
 
+  const updateNoteProperty = useCallback(
+    (path: string, key: string, value: string) => {
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      let changed = false;
+      updateSingleVault(vaultId, (curr) => {
+        const note = curr.notesByPath[path];
+        if (!note) return curr;
+        const nextRaw = updateMarkdownFrontmatterProperty(
+          note.rawMarkdown,
+          key,
+          value
+        );
+        if (nextRaw === note.rawMarkdown) return curr;
+        changed = true;
+        const rebuilt = buildNoteRecordFromMarkdown(
+          path,
+          nextRaw,
+          note.lastModified,
+          { dirty: true, lastSavedAt: note.lastSavedAt }
+        );
+        return {
+          ...curr,
+          notesByPath: {
+            ...curr.notesByPath,
+            [path]: {
+              ...rebuilt,
+              blocks: note.blocks,
+            },
+          },
+        };
+      });
+      if (changed) {
+        scheduleAutoSave(vaultId, path);
+      }
+    },
+    [scheduleAutoSave, updateSingleVault]
+  );
+
+  const createBaseFile = useCallback(
+    async (
+      folderPath: string,
+      name: string,
+      initialContent = DEFAULT_OBSIDIAN_BASE_YAML
+    ): Promise<string | null> => {
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return null;
+      const curr = vaultStatesRef.current[vaultId];
+      if (!curr) return null;
+
+      const parsed = parseNestedNoteInput(folderPath, name.replace(/\.base$/i, ''));
+      const cleanName = parsed.noteName || 'Database';
+      const targetPath = parsed.folderPath
+        ? `${parsed.folderPath}/${cleanName}.base`
+        : `${cleanName}.base`;
+
+      if (curr.baseFilesByPath[targetPath] || curr.fileHandles[targetPath]) {
+        updateSingleVault(vaultId, (v) => ({ ...v, activeNotePath: targetPath }));
+        ensureOrReplaceTab(vaultId, targetPath, 'replace');
+        onNotify?.(`Opened existing database "${targetPath}"`);
+        return targetPath;
+      }
+
+      const now = Date.now();
+      if (curr.mode === 'live-fs' && curr.rootHandle) {
+        try {
+          const created = await createBaseOnDisk(
+            curr.rootHandle,
+            parsed.folderPath,
+            cleanName,
+            initialContent
+          );
+          const baseRec: ObsidianBaseRecord = {
+            path: created.path,
+            title: cleanName,
+            rawContent: initialContent,
+            dirty: false,
+            isSaving: false,
+            lastSavedAt: new Date(created.lastModified).toISOString(),
+            lastModified: created.lastModified,
+          };
+          const scanned = await scanVaultDirectoryHandle(curr.rootHandle);
+          updateSingleVault(vaultId, (v) => ({
+            ...v,
+            fileHandles: scanned.fileHandles,
+            tree: scanned.tree,
+            notePaths: scanned.notePaths,
+            basePaths: scanned.basePaths,
+            baseFilesByPath: {
+              ...v.baseFilesByPath,
+              ...scanned.baseFilesByPath,
+              [created.path]: baseRec,
+            },
+            activeNotePath: created.path,
+          }));
+          ensureOrReplaceTab(vaultId, created.path, 'new-tab');
+          onNotify?.(`Created database "${created.path}"`);
+          onLogActivity?.(curr.name || 'Obsidian', `Created base "${created.path}"`);
+          return created.path;
+        } catch (err) {
+          setError(
+            err instanceof Error ? err.message : 'Failed to create .base file on disk.'
+          );
+          return null;
+        }
+      }
+
+      const baseRec: ObsidianBaseRecord = {
+        path: targetPath,
+        title: cleanName,
+        rawContent: initialContent,
+        dirty: true,
+        isSaving: false,
+        lastSavedAt: null,
+        lastModified: now,
+      };
+      updateSingleVault(vaultId, (v) => {
+        const nextBasePaths = Array.from(new Set([...v.basePaths, targetPath])).sort(
+          (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })
+        );
+        const nextFolders = parsed.folderPath
+          ? Array.from(new Set([...v.extraFolders, parsed.folderPath]))
+          : v.extraFolders;
+        return {
+          ...v,
+          extraFolders: nextFolders,
+          basePaths: nextBasePaths,
+          baseFilesByPath: { ...v.baseFilesByPath, [targetPath]: baseRec },
+          tree: buildVaultTreeFromPaths(
+            [...v.notePaths, ...nextBasePaths],
+            nextFolders
+          ),
+          activeNotePath: targetPath,
+        };
+      });
+      ensureOrReplaceTab(vaultId, targetPath, 'new-tab');
+      onNotify?.(`Created database "${targetPath}"`);
+      return targetPath;
+    },
+    [ensureOrReplaceTab, onLogActivity, onNotify, updateSingleVault]
+  );
+
+  const updateBaseRaw = useCallback(
+    (path: string, nextRaw: string) => {
+      const vaultId = activeVaultIdRef.current;
+      if (!vaultId) return;
+      updateSingleVault(vaultId, (curr) => {
+        const baseRec = curr.baseFilesByPath[path];
+        if (!baseRec) return curr;
+        return {
+          ...curr,
+          baseFilesByPath: {
+            ...curr.baseFilesByPath,
+            [path]: {
+              ...baseRec,
+              rawContent: nextRaw,
+              dirty: true,
+            },
+          },
+        };
+      });
+      scheduleAutoSave(vaultId, path);
+    },
+    [scheduleAutoSave, updateSingleVault]
+  );
+
+  const saveBaseNow = useCallback(
+    async (path: string) => {
+      await saveNoteNow(path);
+    },
+    [saveNoteNow]
+  );
+
   const downloadNote = useCallback(
     (path: string) => {
       const vaultId = activeVaultIdRef.current;
@@ -1534,18 +1868,32 @@ export function useObsidianVault({
   const tree = activeVault?.tree || [];
   const notePaths = activeVault?.notePaths || [];
   const notesByPath = activeVault?.notesByPath || {};
+  const basePaths = activeVault?.basePaths || [];
+  const baseFilesByPath = activeVault?.baseFilesByPath || {};
   const activeNotePath = activeVault?.activeNotePath || null;
 
   const folderPaths = useMemo(() => collectFolderPaths(tree), [tree]);
 
   const resolveWikilink = useCallback(
-    (target: string): string | null => resolveWikilinkPath(target, notePaths),
-    [notePaths]
+    (target: string): string | null => {
+      const noteHit = resolveWikilinkPath(target, notePaths);
+      if (noteHit) return noteHit;
+      const clean = target.split('#')[0].split('|')[0].trim().toLowerCase();
+      if (!clean) return null;
+      const withExt = clean.endsWith('.base') ? clean : `${clean}.base`;
+      const baseHit = basePaths.find((bp) => {
+        const lower = bp.toLowerCase();
+        const fileName = lower.split('/').pop() || lower;
+        return lower === withExt || fileName === withExt || lower === clean;
+      });
+      return baseHit || null;
+    },
+    [basePaths, notePaths]
   );
 
   const openOrCreateWikilink = useCallback(
     async (target: string) => {
-      const existingPath = resolveWikilinkPath(target, notePaths);
+      const existingPath = resolveWikilink(target);
       if (existingPath) {
         await selectNote(existingPath);
         return;
@@ -1555,7 +1903,7 @@ export function useObsidianVault({
       const name = slashIdx === -1 ? target : target.slice(slashIdx + 1);
       await createNote(folder, name);
     },
-    [createNote, notePaths, selectNote]
+    [createNote, resolveWikilink, selectNote]
   );
 
   const { allTags, tagCounts } = useMemo(() => {
@@ -1587,7 +1935,15 @@ export function useObsidianVault({
     [activeNotePath, backlinkIndex]
   );
 
-  const activeNote = activeNotePath ? notesByPath[activeNotePath] || null : null;
+  const activeNote =
+    activeNotePath && !activeNotePath.toLowerCase().endsWith('.base')
+      ? notesByPath[activeNotePath] || null
+      : null;
+
+  const activeBase =
+    activeNotePath && activeNotePath.toLowerCase().endsWith('.base')
+      ? baseFilesByPath[activeNotePath] || null
+      : null;
 
   const dirtyNotesCount = useMemo(
     () => Object.values(notesByPath).filter((n) => n.dirty).length,
@@ -1632,6 +1988,17 @@ export function useObsidianVault({
           vaultName: v.name,
         });
       });
+      v.basePaths.forEach((bp) => {
+        const title = bp.split('/').pop()?.replace(/\.base$/i, '') || bp;
+        all.push({
+          path: bp,
+          title: `${title}.base`,
+          folder: getParentFolderPath(bp) || v.name || 'Obsidian Vault',
+          tags: ['database'],
+          vaultId: v.id,
+          vaultName: v.name,
+        });
+      });
     });
     return all;
   }, [vaultStates]);
@@ -1639,6 +2006,14 @@ export function useObsidianVault({
   const getTabNoteMeta = useCallback(
     (tab: ObsidianOpenTab) => {
       const targetVault = vaultStates[tab.vaultId];
+      if (tab.path.toLowerCase().endsWith('.base')) {
+        const baseRec = targetVault?.baseFilesByPath[tab.path];
+        return {
+          title: `${baseRec?.title || tab.path.replace(/\.base$/i, '')}.base`,
+          vaultName: targetVault?.name || 'Vault',
+          dirty: Boolean(baseRec?.dirty),
+        };
+      }
       const note = targetVault?.notesByPath[tab.path];
       return {
         title: note?.title || getNoteBaseName(tab.path),
@@ -1658,8 +2033,11 @@ export function useObsidianVault({
     folderPaths,
     notePaths,
     notesByPath,
+    basePaths,
+    baseFilesByPath,
     activeNotePath,
     activeNote,
+    activeBase,
     isScanning,
     isLoadingNote,
     error,
@@ -1692,6 +2070,10 @@ export function useObsidianVault({
     updateNoteRawMarkdown,
     addTagToNote,
     removeTagFromNote,
+    updateNoteProperty,
+    createBaseFile,
+    updateBaseRaw,
+    saveBaseNow,
     saveNoteNow,
     reloadNoteFromDisk,
     createNote,

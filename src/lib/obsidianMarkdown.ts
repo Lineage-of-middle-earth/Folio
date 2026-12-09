@@ -287,6 +287,65 @@ export function updateMarkdownNoteTags(
 }
 
 /**
+ * Updates or inserts a single YAML frontmatter key/value in an Obsidian Markdown note.
+ */
+export function updateMarkdownFrontmatterProperty(
+  rawMarkdown: string,
+  rawKey: string,
+  rawValue: string
+): string {
+  const key = rawKey.trim().replace(/[:\r\n]/g, '');
+  if (!key) return rawMarkdown;
+  const value = rawValue.replace(/\r?\n/g, ' ').trim();
+  const formattedLine = value.includes(':') || value.includes('#')
+    ? `${key}: "${value.replace(/"/g, '\\"')}"`
+    : `${key}: ${value}`;
+
+  const { frontmatter, body } = splitFrontmatter(rawMarkdown);
+  let nextFrontmatter = '';
+
+  if (!frontmatter) {
+    if (!value) return rawMarkdown;
+    nextFrontmatter = `---\n${formattedLine}\n---`;
+  } else {
+    const inner = frontmatter.replace(/^---\s*\n?/, '').replace(/\n?---\s*$/, '');
+    const lines = inner ? inner.split('\n') : [];
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const keyRegex = new RegExp(`^${escapedKey}\\s*:`, 'i');
+    const out: string[] = [];
+    let replaced = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!replaced && keyRegex.test(line)) {
+        replaced = true;
+        // Skip indented list lines if replacing a multiline value
+        while (i + 1 < lines.length && /^[ \t]+/.test(lines[i + 1])) {
+          i += 1;
+        }
+        if (value) {
+          out.push(formattedLine);
+        }
+        continue;
+      }
+      out.push(line);
+    }
+
+    if (!replaced && value) {
+      out.push(formattedLine);
+    }
+
+    nextFrontmatter = out.length > 0 ? `---\n${out.join('\n')}\n---` : '';
+  }
+
+  const trimmedBody = body.replace(/^\n+/, '');
+  if (nextFrontmatter) {
+    return trimmedBody ? `${nextFrontmatter}\n\n${trimmedBody}` : `${nextFrontmatter}\n`;
+  }
+  return trimmedBody;
+}
+
+/**
  * Extracts unique Obsidian [[wikilinks]] from Markdown body.
  */
 export function extractWikilinks(body: string): ObsidianWikilink[] {

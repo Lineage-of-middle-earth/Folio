@@ -14,6 +14,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Code2,
+  Database,
   Download,
   ExternalLink,
   FilePlus2,
@@ -32,6 +33,7 @@ import {
   Save,
   Search,
   SquarePlus,
+  Table2,
   Trash2,
   Unplug,
   X,
@@ -62,6 +64,7 @@ import {
 } from '../lib/tagColors';
 import { useWikiLinks } from '../lib/wikiLinkContext';
 import { BlockEditor } from './BlockEditor';
+import { ObsidianDatabaseView } from './ObsidianDatabaseView';
 import './ObsidianVaultView.css';
 
 interface ObsidianVaultViewProps {
@@ -111,6 +114,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   fullWidth = false,
 }) => {
   const [editorMode, setEditorMode] = useState<'blocks' | 'markdown'>('blocks');
+  const [vaultHomeView, setVaultHomeView] = useState<'overview' | 'database'>('overview');
   const [searchQuery, setSearchQuery] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
@@ -137,8 +141,8 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   });
   const [isResizingExplorer, setIsResizingExplorer] = useState(false);
 
-  // Inline note/folder creation state
-  const [creatingKind, setCreatingKind] = useState<'note' | 'folder' | null>(null);
+  // Inline note/base/folder creation state
+  const [creatingKind, setCreatingKind] = useState<'note' | 'base' | 'folder' | null>(null);
   const [creatingTargetFolder, setCreatingTargetFolder] = useState<string>('');
   const [creatingName, setCreatingName] = useState('');
 
@@ -366,7 +370,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   const hasFilters = Boolean(searchQuery.trim() || tagFilter);
   const searchResults = useMemo(() => {
     if (!query && !tagFilter) return [];
-    const matches = vault.notePaths.flatMap((path) => {
+    const noteMatches = vault.notePaths.flatMap((path) => {
       const note = vault.notesByPath[path];
       if (tagFilter && !note?.tags.some((tag) => tag.toLowerCase() === tagFilter.toLowerCase())) return [];
       const lowerPath = path.toLowerCase();
@@ -379,8 +383,22 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
       if (note?.rawMarkdown.toLowerCase().includes(query)) return [{ path, name, rank: 4 }];
       return [];
     });
-    return matches.sort((a, b) => a.rank - b.rank || a.path.localeCompare(b.path));
-  }, [query, tagFilter, vault.notePaths, vault.notesByPath]);
+    const baseMatches = !tagFilter
+      ? vault.basePaths.flatMap((path) => {
+          const fileName = path.split('/').at(-1) ?? path;
+          const title = fileName.replace(/\.base$/i, '');
+          const lowerName = title.toLowerCase();
+          if (!query || lowerName === query) return [{ path, name: title, rank: 0 }];
+          if (lowerName.startsWith(query)) return [{ path, name: title, rank: 1 }];
+          if (lowerName.includes(query) || path.toLowerCase().includes(query))
+            return [{ path, name: title, rank: 2 }];
+          return [];
+        })
+      : [];
+    return [...noteMatches, ...baseMatches].sort(
+      (a, b) => a.rank - b.rank || a.path.localeCompare(b.path)
+    );
+  }, [query, tagFilter, vault.basePaths, vault.notePaths, vault.notesByPath]);
 
   const openNote = (path: string) => {
     setMobileFilesOpen(false);
@@ -434,7 +452,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     });
   };
 
-  const startCreate = (kind: 'note' | 'folder', targetFolder = '') => {
+  const startCreate = (kind: 'note' | 'base' | 'folder', targetFolder = '') => {
     setCreatingKind(kind);
     setCreatingTargetFolder(targetFolder);
     setCreatingName('');
@@ -455,6 +473,16 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
         ? `${parsed.folderPath}/${parsed.noteName}.md`
         : `${parsed.noteName}.md`;
     }
+    if (creatingKind === 'base') {
+      const parsed = parseNestedNoteInput(
+        creatingTargetFolder,
+        trimmed.replace(/\.base$/i, '')
+      );
+      if (!parsed.noteName) return '';
+      return parsed.folderPath
+        ? `${parsed.folderPath}/${parsed.noteName}.base`
+        : `${parsed.noteName}.base`;
+    }
     const cleanParent = creatingTargetFolder.replace(/^\/+|\/+$/g, '');
     const segs = trimmed
       .replace(/\\/g, '/')
@@ -471,6 +499,12 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
     if (!clean || !creatingKind) return;
     if (creatingKind === 'note') {
       const path = await vault.createNote(creatingTargetFolder, clean);
+      if (!path) return;
+      const parent = getParentFolderPath(path);
+      if (parent) expandFolderChain(parent);
+      setMobileFilesOpen(false);
+    } else if (creatingKind === 'base') {
+      const path = await vault.createBaseFile(creatingTargetFolder, clean);
       if (!path) return;
       const parent = getParentFolderPath(path);
       if (parent) expandFolderChain(parent);
@@ -587,8 +621,11 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
 
   const renderNoteRow = (path: string, name: string, showFolderSubtitle = false) => {
     const selected = vault.activeNotePath === path;
+    const isBase = path.toLowerCase().endsWith('.base');
     const folder = showFolderSubtitle ? getParentFolderPath(path) || 'Vault root' : null;
-    const isDirty = Boolean(vault.notesByPath[path]?.dirty);
+    const isDirty = Boolean(
+      isBase ? vault.baseFilesByPath[path]?.dirty : vault.notesByPath[path]?.dirty
+    );
 
     return (
       <div
@@ -619,9 +656,20 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
           title={`${path} · Ctrl+Click or middle-click to open in new tab`}
           className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left"
         >
-          <FileText aria-hidden="true" className="size-3.5 shrink-0 opacity-65" />
+          {isBase ? (
+            <Database aria-hidden="true" className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          ) : (
+            <FileText aria-hidden="true" className="size-3.5 shrink-0 opacity-65" />
+          )}
           <span className="min-w-0 flex-1">
-            <span className={`block truncate ${selected ? 'font-semibold' : ''}`}>{name}</span>
+            <span className="flex items-center gap-1.5">
+              <span className={`truncate ${selected ? 'font-semibold' : ''}`}>{name}</span>
+              {isBase && (
+                <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.2 font-mono text-[9px] font-medium text-emerald-700 dark:text-emerald-300">
+                  base
+                </span>
+              )}
+            </span>
             {folder && (
               <span className="block truncate text-[11px] text-neutral-500 dark:text-neutral-400">
                 {folder}
@@ -657,7 +705,10 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
 
   const renderTreeNode = (node: ObsidianVaultNode) => {
     if (node.kind === 'file') {
-      return renderNoteRow(node.path, getNoteBaseName(node.name), false);
+      const displayName = node.name.toLowerCase().endsWith('.base')
+        ? node.name.replace(/\.base$/i, '')
+        : getNoteBaseName(node.name);
+      return renderNoteRow(node.path, displayName, false);
     }
 
     const isExpanded = Boolean(expandedFolders[node.path]);
@@ -1545,7 +1596,18 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                           : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400'
                       }`}
                     >
-                      New File (.md)
+                      File (.md)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatingKind('base')}
+                      className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                        creatingKind === 'base'
+                          ? 'bg-white text-neutral-900 shadow-2xs dark:bg-[#191918] dark:text-neutral-100'
+                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400'
+                      }`}
+                    >
+                      Base (.base)
                     </button>
                     <button
                       type="button"
@@ -1556,7 +1618,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                           : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400'
                       }`}
                     >
-                      New Folder
+                      Folder
                     </button>
                   </div>
                   <button
@@ -1598,6 +1660,8 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       placeholder={
                         creatingKind === 'note'
                           ? 'Note title or folder/note...'
+                          : creatingKind === 'base'
+                          ? 'Database name (e.g. Tasks)...'
                           : 'Folder name or path...'
                       }
                       className="min-w-0 flex-1 rounded-md border border-[var(--folio-line)] bg-[var(--folio-paper)] px-2 py-1.5 text-xs text-neutral-900 outline-none focus:border-[var(--folio-action)] dark:text-neutral-100"
@@ -1773,7 +1837,11 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       title={`${meta.vaultName} / ${tab.path}`}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >
-                      <FileText aria-hidden="true" className="size-3 shrink-0 opacity-65" />
+                      {tab.path.toLowerCase().endsWith('.base') ? (
+                        <Database aria-hidden="true" className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <FileText aria-hidden="true" className="size-3 shrink-0 opacity-65" />
+                      )}
                       <span className="truncate">{meta.title}</span>
                       {vault.vaults.length > 1 && (
                         <span className="hidden max-w-[4.5rem] truncate rounded bg-neutral-100 px-1 py-0.2 text-[10px] font-normal text-neutral-500 sm:inline dark:bg-neutral-800 dark:text-neutral-400">
@@ -1820,10 +1888,61 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
             </div>
           )}
 
-          {!activeNote ? (
-            /* VAULT STRUCTURE OVERVIEW */
+          {vault.activeBase ? (
+            /* OBSIDIAN .BASE DATABASE VIEWER */
+            <div className="flex-1 overflow-y-auto px-6 py-7 lg:px-10">
+              <div className={`${fullWidth ? 'max-w-none' : 'mx-auto max-w-5xl'} space-y-6`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--folio-line)] pb-4">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                      <button
+                        type="button"
+                        onClick={() => setMobileFilesOpen(true)}
+                        className="folio-vault-action inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-[var(--folio-ink)] hover:bg-[var(--folio-tint)] md:hidden"
+                      >
+                        <ArrowLeft aria-hidden="true" className="size-3.5" />
+                        Files
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => vault.deselectNote()}
+                        className="inline-flex items-center gap-1 rounded hover:text-neutral-900 dark:hover:text-neutral-100"
+                      >
+                        <Home className="size-3" />
+                        <span>{vault.vaultName || 'Vault'}</span>
+                      </button>
+                      <span>/</span>
+                      <span className="font-mono">{vault.activeBase.path}</span>
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2.5">
+                      <Database className="size-5 text-emerald-600 dark:text-emerald-400" />
+                      <h1 className="font-display text-2xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">
+                        {vault.activeBase.title}
+                      </h1>
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        .base
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <ObsidianDatabaseView
+                  vault={vault}
+                  baseRecord={vault.activeBase}
+                  customTagColors={customTagColors}
+                  onOpenNote={openNote}
+                  onOpenNoteInNewTab={openNoteInNewTab}
+                  onSelectTag={(t) => {
+                    setTagFilter(t);
+                    setMobileFilesOpen(true);
+                  }}
+                />
+              </div>
+            </div>
+          ) : !activeNote ? (
+            /* VAULT STRUCTURE OVERVIEW & DATABASE */
             <div className="flex-1 overflow-y-auto px-6 py-8 lg:px-10">
-              <div className="mx-auto max-w-4xl space-y-8">
+              <div className="mx-auto max-w-5xl space-y-6">
                 <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--folio-line)] pb-6">
                   <div>
                     <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
@@ -1839,7 +1958,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
                         {vault.folderPaths.length} folders · {vault.notePaths.length} notes ·{' '}
-                        {vault.allTags.length} tags
+                        {vault.basePaths.length} bases · {vault.allTags.length} tags
                       </span>
                     </div>
                     <h1 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 sm:text-3xl">
@@ -1855,6 +1974,14 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     >
                       <FilePlus2 className="size-3.5" />
                       <span>New File</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startCreate('base', '')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+                    >
+                      <Database className="size-3.5" />
+                      <span>New Database</span>
                     </button>
                     <button
                       type="button"
@@ -1884,6 +2011,109 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Overview / Database View Switcher */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--folio-line)] bg-[var(--folio-paper)] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultHomeView('overview')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                        vaultHomeView === 'overview'
+                          ? 'bg-white text-neutral-900 shadow-2xs dark:bg-[#191918] dark:text-neutral-100'
+                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      <Home className="size-3.5" />
+                      <span>Overview</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVaultHomeView('database')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                        vaultHomeView === 'database'
+                          ? 'bg-white text-neutral-900 shadow-2xs dark:bg-[#191918] dark:text-neutral-100'
+                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      <Table2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Notes Database</span>
+                      <span className="rounded bg-neutral-100 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                        {vault.notePaths.length}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {vaultHomeView === 'database' ? (
+                  <ObsidianDatabaseView
+                    vault={vault}
+                    customTagColors={customTagColors}
+                    onOpenNote={openNote}
+                    onOpenNoteInNewTab={openNoteInNewTab}
+                    onSelectTag={(t) => {
+                      setTagFilter(t);
+                      setMobileFilesOpen(true);
+                    }}
+                  />
+                ) : (
+                  <div className="space-y-8">
+                    {/* Obsidian Bases (.base) Databases */}
+                    {vault.basePaths.length > 0 && (
+                      <section className="space-y-3">
+                        <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                          Databases (.base) ({vault.basePaths.length})
+                        </h2>
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {vault.basePaths.map((bp) => {
+                            const baseRec = vault.baseFilesByPath[bp];
+                            const title =
+                              baseRec?.title ||
+                              bp.split('/').pop()?.replace(/\.base$/i, '') ||
+                              bp;
+                            const folder = getParentFolderPath(bp) || 'Vault root';
+                            return (
+                              <div
+                                key={bp}
+                                className="group flex items-center justify-between gap-2 rounded-xl border border-[var(--folio-line)] bg-[var(--folio-paper)] p-3.5 transition-colors hover:border-emerald-500/50"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => openNote(bp)}
+                                  onAuxClick={(e) => {
+                                    if (e.button === 1) {
+                                      e.preventDefault();
+                                      openNoteInNewTab(bp);
+                                    }
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                                >
+                                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                    <Database className="size-4" />
+                                  </span>
+                                  <span className="min-w-0">
+                                    <span className="block truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                                      {title}
+                                    </span>
+                                    <span className="block truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                                      {folder} · .base database
+                                    </span>
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openNoteInNewTab(bp)}
+                                  className="rounded-md p-1 text-neutral-400 hover:bg-neutral-200/70 hover:text-neutral-900 md:opacity-0 md:group-hover:opacity-100 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                                  title={`Open "${title}" in new tab`}
+                                >
+                                  <SquarePlus className="size-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
 
                 {/* Top-Level Folders Structure Grid */}
                 {topLevelFolders.length > 0 && (
@@ -2055,7 +2285,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   </section>
                 )}
 
-                {vault.notePaths.length === 0 && (
+                {vault.notePaths.length === 0 && vault.basePaths.length === 0 && (
                   <div className="rounded-xl border border-dashed border-[var(--folio-line)] p-8 text-center">
                     <FileText className="mx-auto size-8 text-neutral-300 dark:text-neutral-700" />
                     <h2 className="mt-3 font-display text-base font-semibold text-neutral-900 dark:text-neutral-100">
@@ -2066,6 +2296,8 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
                       Create your first Markdown file or organize with folders.
                     </p>
+                  </div>
+                )}
                   </div>
                 )}
               </div>

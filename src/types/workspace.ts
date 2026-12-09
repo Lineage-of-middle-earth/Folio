@@ -190,9 +190,20 @@ export interface ObsidianVaultNode {
   path: string; // Vault-relative POSIX path, e.g. "Notes/Ideas.md" or "Notes"
   name: string;
   kind: 'folder' | 'file';
+  fileKind?: 'md' | 'base';
   children?: ObsidianVaultNode[];
   lastModified?: number;
   size?: number;
+}
+
+export interface ObsidianBaseRecord {
+  path: string;
+  title: string; // Filename without .base
+  rawContent: string;
+  dirty: boolean;
+  isSaving: boolean;
+  lastSavedAt: string | null;
+  lastModified: number;
 }
 
 export interface ObsidianWikilink {

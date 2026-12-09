@@ -14,7 +14,8 @@ export function isMarkdownTableSeparator(line: string): boolean {
   if (!trimmed || (!trimmed.includes('|') && !trimmed.includes('-'))) return false;
   const stripped = trimmed.replace(/^\|/, '').replace(/\|$/, '');
   const cells = stripped.split('|').map((c) => c.trim());
-  return cells.length >= 1 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  const minDashPattern = trimmed.includes('|') ? /^:?-{1,}:?$/ : /^:?-{2,}:?$/;
+  return cells.length >= 1 && cells.every((c) => minDashPattern.test(c));
 }
 
 function splitMarkdownTableRow(line: string): string[] {

@@ -1,5 +1,10 @@
-import { ObsidianNoteRecord, ObsidianVaultNode } from '../types/workspace';
+import {
+  ObsidianBaseRecord,
+  ObsidianNoteRecord,
+  ObsidianVaultNode,
+} from '../types/workspace';
 import { buildNoteRecordFromMarkdown } from './obsidianMarkdown';
+import { DEFAULT_OBSIDIAN_BASE_YAML } from './obsidianBase';
 
 // ============================================================================
 // BROWSER FILE SYSTEM ACCESS API TYPES
@@ -311,6 +316,8 @@ export interface ScannedVaultResult {
   fileHandles: Record<string, FSFileHandle>;
   dirHandles: Record<string, FSDirectoryHandle>;
   notePaths: string[];
+  basePaths: string[];
+  baseFilesByPath: Record<string, ObsidianBaseRecord>;
 }
 
 export async function scanVaultDirectoryHandle(
@@ -319,6 +326,8 @@ export async function scanVaultDirectoryHandle(
   const fileHandles: Record<string, FSFileHandle> = {};
   const dirHandles: Record<string, FSDirectoryHandle> = { '': rootHandle };
   const notePaths: string[] = [];
+  const basePaths: string[] = [];
+  const baseFilesByPath: Record<string, ObsidianBaseRecord> = {};
 
   async function walk(
     dirHandle: FSDirectoryHandle,
@@ -331,6 +340,7 @@ export async function scanVaultDirectoryHandle(
         continue;
       }
       const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const lowerName = entry.name.toLowerCase();
 
       if (entry.kind === 'directory') {
         dirHandles[relPath] = entry;
@@ -343,23 +353,42 @@ export async function scanVaultDirectoryHandle(
         });
       } else if (
         entry.kind === 'file' &&
-        entry.name.toLowerCase().endsWith('.md')
+        (lowerName.endsWith('.md') || lowerName.endsWith('.base'))
       ) {
+        const isBase = lowerName.endsWith('.base');
         fileHandles[relPath] = entry;
-        notePaths.push(relPath);
         let lastModified = Date.now();
         let size = 0;
+        let baseRaw = '';
         try {
           const f = await entry.getFile();
           lastModified = f.lastModified;
           size = f.size;
+          if (isBase) {
+            baseRaw = await f.text();
+          }
         } catch {
           // Fallback to current timestamp if metadata unavailable
+        }
+        if (isBase) {
+          basePaths.push(relPath);
+          baseFilesByPath[relPath] = {
+            path: relPath,
+            title: entry.name.replace(/\.base$/i, ''),
+            rawContent: baseRaw,
+            dirty: false,
+            isSaving: false,
+            lastSavedAt: lastModified ? new Date(lastModified).toISOString() : null,
+            lastModified,
+          };
+        } else {
+          notePaths.push(relPath);
         }
         nodes.push({
           path: relPath,
           name: entry.name,
           kind: 'file',
+          fileKind: isBase ? 'base' : 'md',
           lastModified,
           size,
         });
@@ -371,8 +400,9 @@ export async function scanVaultDirectoryHandle(
 
   const tree = await walk(rootHandle, '');
   notePaths.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  basePaths.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 
-  return { tree, fileHandles, dirHandles, notePaths };
+  return { tree, fileHandles, dirHandles, notePaths, basePaths, baseFilesByPath };
 }
 
 export async function readMarkdownFromHandle(
@@ -517,6 +547,26 @@ export async function createNoteOnDisk(
   return { path: relPath, fileHandle, lastModified };
 }
 
+export async function createBaseOnDisk(
+  rootHandle: FSDirectoryHandle,
+  folderPath: string,
+  rawBaseName: string,
+  initialContent = DEFAULT_OBSIDIAN_BASE_YAML
+): Promise<{ path: string; fileHandle: FSFileHandle; lastModified: number }> {
+  const cleanBase =
+    rawBaseName
+      .trim()
+      .replace(/[\\/:*?"<>|]/g, '-')
+      .replace(/\.base$/i, '')
+      .trim() || 'Database';
+  const fileName = `${cleanBase}.base`;
+  const targetDir = await resolveDirectoryByPath(rootHandle, folderPath, true);
+  const fileHandle = await targetDir.getFileHandle(fileName, { create: true });
+  const lastModified = await writeMarkdownToHandle(fileHandle, initialContent);
+  const relPath = folderPath ? `${folderPath}/${fileName}` : fileName;
+  return { path: relPath, fileHandle, lastModified };
+}
+
 export async function createFolderOnDisk(
   rootHandle: FSDirectoryHandle,
   parentFolderPath: string,
@@ -619,10 +669,12 @@ export function buildVaultTreeFromPaths(
     const slashIdx = relPath.lastIndexOf('/');
     const folderPath = slashIdx === -1 ? '' : relPath.slice(0, slashIdx);
     const fileName = slashIdx === -1 ? relPath : relPath.slice(slashIdx + 1);
+    const isBase = fileName.toLowerCase().endsWith('.base');
     const node: ObsidianVaultNode = {
       path: relPath,
       name: fileName,
       kind: 'file',
+      fileKind: isBase ? 'base' : 'md',
       lastModified: lastModifiedByPath[relPath] || Date.now(),
     };
     const parent = ensureFolder(folderPath);
@@ -650,12 +702,16 @@ export async function importObsidianVaultFromFileList(
   tree: ObsidianVaultNode[];
   notesByPath: Record<string, ObsidianNoteRecord>;
   notePaths: string[];
+  basePaths: string[];
+  baseFilesByPath: Record<string, ObsidianBaseRecord>;
 }> {
   const files = Array.from(fileList);
   let vaultName = 'Obsidian Vault';
   const notesByPath: Record<string, ObsidianNoteRecord> = {};
   const lastModifiedByPath: Record<string, number> = {};
   const notePaths: string[] = [];
+  const basePaths: string[] = [];
+  const baseFilesByPath: Record<string, ObsidianBaseRecord> = {};
 
   for (const file of files) {
     const rawRel =
@@ -677,22 +733,45 @@ export async function importObsidianVaultFromFileList(
     }
 
     const relPath = innerSegments.join('/');
-    if (!relPath.toLowerCase().endsWith('.md')) continue;
+    const lowerRel = relPath.toLowerCase();
+    if (!lowerRel.endsWith('.md') && !lowerRel.endsWith('.base')) continue;
 
     const text = await file.text();
-    notesByPath[relPath] = buildNoteRecordFromMarkdown(
-      relPath,
-      text,
-      file.lastModified
-    );
-    lastModifiedByPath[relPath] = file.lastModified;
-    notePaths.push(relPath);
+    if (lowerRel.endsWith('.base')) {
+      const fileName = innerSegments[innerSegments.length - 1] || relPath;
+      baseFilesByPath[relPath] = {
+        path: relPath,
+        title: fileName.replace(/\.base$/i, ''),
+        rawContent: text,
+        dirty: false,
+        isSaving: false,
+        lastSavedAt: file.lastModified
+          ? new Date(file.lastModified).toISOString()
+          : null,
+        lastModified: file.lastModified,
+      };
+      lastModifiedByPath[relPath] = file.lastModified;
+      basePaths.push(relPath);
+    } else {
+      notesByPath[relPath] = buildNoteRecordFromMarkdown(
+        relPath,
+        text,
+        file.lastModified
+      );
+      lastModifiedByPath[relPath] = file.lastModified;
+      notePaths.push(relPath);
+    }
   }
 
   notePaths.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-  const tree = buildVaultTreeFromPaths(notePaths, [], lastModifiedByPath);
+  basePaths.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  const tree = buildVaultTreeFromPaths(
+    [...notePaths, ...basePaths],
+    [],
+    lastModifiedByPath
+  );
 
-  return { vaultName, tree, notesByPath, notePaths };
+  return { vaultName, tree, notesByPath, notePaths, basePaths, baseFilesByPath };
 }
 
 export function downloadMarkdownFile(filename: string, content: string): void {
