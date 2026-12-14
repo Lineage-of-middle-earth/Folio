@@ -403,7 +403,7 @@ export function markdownToBlocks(body: string): DocBlock[] {
 
     // Fenced code block ```
     if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim().toLowerCase();
+      const lang = trimmed.slice(3).trim().split(/\s+/)[0]?.toLowerCase() || '';
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
@@ -413,10 +413,20 @@ export function markdownToBlocks(body: string): DocBlock[] {
       if (i < lines.length && lines[i].trim().startsWith('```')) {
         i++;
       }
+      const codeBody = codeLines.join('\n');
+      const looksLikeBaseYaml =
+        (lang === 'yaml' || lang === '') &&
+        /^views:\s*$/m.test(codeBody) &&
+        /^\s*-\s*type:\s*(?:table|cards|card|gallery|list|board|kanban)\b/m.test(codeBody);
       blocks.push({
         id: uid('blk'),
-        type: lang === 'base' ? 'base' : lang === 'query' ? 'query' : 'code',
-        content: codeLines.join('\n'),
+        type:
+          lang === 'base' || lang === 'bases' || looksLikeBaseYaml
+            ? 'base'
+            : lang === 'query'
+            ? 'query'
+            : 'code',
+        content: codeBody,
       });
       continue;
     }
@@ -504,7 +514,7 @@ export function markdownToBlocks(body: string): DocBlock[] {
     }
 
     // Obsidian callout (> [!note] Title, or foldable > [!todo]+ / > [!note]- Title)
-    const calloutMatch = line.match(/^>\s*\[!([A-Za-z0-9_-]+)\]([+-])?\s*(.*)$/);
+    const calloutMatch = line.match(/^\s*>\s*\[!([A-Za-z0-9_-]+)\]([+-])?\s*(.*)$/);
     if (calloutMatch) {
       const cType = calloutMatch[1];
       const foldMark = calloutMatch[2] || '';
@@ -513,8 +523,8 @@ export function markdownToBlocks(body: string): DocBlock[] {
         parts.push(calloutMatch[3].trim());
       }
       i++;
-      while (i < lines.length && lines[i].startsWith('>')) {
-        parts.push(lines[i].replace(/^>\s?/, ''));
+      while (i < lines.length && /^\s*>/.test(lines[i])) {
+        parts.push(lines[i].replace(/^\s*>\s?/, ''));
         i++;
       }
       blocks.push({

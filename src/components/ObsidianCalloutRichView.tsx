@@ -13,6 +13,7 @@ import { DocBlock } from '../types/workspace';
 import { ObsidianVaultController } from '../hooks/useObsidianVault';
 import { TaskTagColorKey, getTaskTagColorTheme } from '../lib/tagColors';
 import { splitInlineWikilinks, useWikiLinks } from '../lib/wikiLinkContext';
+import { renderInlineMarkdownText } from '../lib/inlineMarkdown';
 import { ObsidianDatabaseView } from './ObsidianDatabaseView';
 import { ObsidianQueryView } from './ObsidianQueryView';
 
@@ -30,6 +31,7 @@ type CalloutSegment =
   | { kind: 'text'; value: string; startLine: number; endLine: number }
   | { kind: 'base'; value: string; startLine: number; endLine: number }
   | { kind: 'query'; value: string; startLine: number; endLine: number }
+  | { kind: 'callout'; calloutTag: string; content: string; startLine: number; endLine: number }
   | { kind: 'embed-base'; target: string };
 
 function parseCalloutBodySegments(bodyLines: string[]): CalloutSegment[] {
@@ -86,6 +88,34 @@ function parseCalloutBodySegments(bodyLines: string[]): CalloutSegment[] {
       continue;
     }
 
+    // Nested callout (> [!type] Title) inside a callout or multi-column container
+    const nestedCalloutMatch = line.match(
+      /^\s*>\s*\[!([A-Za-z0-9_-]+)\]([+-])?\s*(.*)$/
+    );
+    if (nestedCalloutMatch) {
+      flushText(i - 1);
+      const startLine = i;
+      const cType = nestedCalloutMatch[1];
+      const foldMark = nestedCalloutMatch[2] || '';
+      const parts: string[] = [];
+      if (nestedCalloutMatch[3].trim()) {
+        parts.push(nestedCalloutMatch[3].trim());
+      }
+      while (i + 1 < bodyLines.length && /^\s*>/.test(bodyLines[i + 1])) {
+        i++;
+        parts.push(bodyLines[i].replace(/^\s*>\s?/, ''));
+      }
+      segments.push({
+        kind: 'callout',
+        calloutTag: foldMark ? `${cType}|${foldMark}` : cType,
+        content: parts.join('\n').trim(),
+        startLine,
+        endLine: i,
+      });
+      textStart = i + 1;
+      continue;
+    }
+
     if (textBuffer.length === 0) textStart = i;
     textBuffer.push(line);
   }
@@ -129,7 +159,11 @@ export const ObsidianCalloutRichView: React.FC<ObsidianCalloutRichViewProps> = (
     const inlineSegs = splitInlineWikilinks(text);
     return inlineSegs.map((seg, idx) => {
       if (seg.kind === 'text') {
-        return <React.Fragment key={idx}>{seg.value}</React.Fragment>;
+        return (
+          <React.Fragment key={idx}>
+            {renderInlineMarkdownText(seg.value)}
+          </React.Fragment>
+        );
       }
       if (seg.kind === 'tag') {
         const theme = getTaskTagColorTheme(seg.tag, customTagColors);
@@ -240,8 +274,8 @@ export const ObsidianCalloutRichView: React.FC<ObsidianCalloutRichViewProps> = (
               spellCheck={false}
               className="w-full rounded-lg border border-neutral-200 bg-white p-2.5 font-mono text-xs text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
             />
-          ) : segments.length === 0 ? null : (
-            segments.map((seg, sIdx) => {
+          ) : segments.length === 0 ? null : (() => {
+            const renderSegment = (seg: CalloutSegment, sIdx: number) => {
               if (seg.kind === 'base') {
                 return (
                   <div
@@ -281,6 +315,35 @@ export const ObsidianCalloutRichView: React.FC<ObsidianCalloutRichViewProps> = (
                   </div>
                 );
               }
+              if (seg.kind === 'callout') {
+                const nestedBlock: DocBlock = {
+                  id: `${block.id}-nested-${sIdx}`,
+                  type: 'callout',
+                  calloutTag: seg.calloutTag,
+                  content: seg.content,
+                };
+                return (
+                  <ObsidianCalloutRichView
+                    key={sIdx}
+                    block={nestedBlock}
+                    vault={vault}
+                    customTagColors={customTagColors}
+                    onUpdateContent={(nextNested) => {
+                      const [cType, foldMark] = seg.calloutTag.split('|');
+                      const marker = `[!${cType || 'note'}]${foldMark || ''}`;
+                      const nestedLines = nextNested.split('\n');
+                      const serialized = [
+                        `> ${marker}${nestedLines[0] ? ` ${nestedLines[0]}` : ''}`,
+                        ...nestedLines.slice(1).map((l) => `> ${l}`),
+                      ].join('\n');
+                      replaceSegmentLines(seg.startLine, seg.endLine, serialized);
+                    }}
+                    onOpenNote={onOpenNote}
+                    onOpenNoteInNewTab={onOpenNoteInNewTab}
+                    onSelectTag={onSelectTag}
+                  />
+                );
+              }
               if (seg.kind === 'embed-base') {
                 const resolved = vault.resolveWikilink(seg.target);
                 const matchedBase = resolved
@@ -312,8 +375,24 @@ export const ObsidianCalloutRichView: React.FC<ObsidianCalloutRichViewProps> = (
                   {renderInlineText(seg.value)}
                 </div>
               );
-            })
-          )}
+            };
+
+            const isMultiColumn =
+              typeLower === 'multi-column' ||
+              typeLower === 'columns' ||
+              typeLower === 'grid' ||
+              (segments.length >= 2 && segments.every((s) => s.kind === 'callout'));
+
+            if (isMultiColumn) {
+              return (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {segments.map((seg, sIdx) => renderSegment(seg, sIdx))}
+                </div>
+              );
+            }
+
+            return segments.map((seg, sIdx) => renderSegment(seg, sIdx));
+          })()}
         </div>
       )}
     </div>

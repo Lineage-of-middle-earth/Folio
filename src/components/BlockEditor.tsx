@@ -37,6 +37,10 @@ import { DocBlock, DocBlockType, ProjectDocPage } from '../types/workspace';
 import { uid } from '../lib/googleWorkspaceApi';
 import { shouldHandleSpaClick } from '../lib/folioUrls';
 import {
+  hasInlineMarkdownFormatting,
+  renderInlineMarkdownText,
+} from '../lib/inlineMarkdown';
+import {
   isMarkdownTableRow,
   isMarkdownTableSeparator,
   parseMarkdownTable,
@@ -1192,7 +1196,13 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
               {/* Block Content */}
               <div className="relative min-w-0 flex-1">
-                {block.type === 'base' ? (
+                {block.type === 'base' ||
+                (block.type === 'code' &&
+                  Boolean(renderBaseBlock) &&
+                  /^views:\s*$/m.test(block.content) &&
+                  /^\s*-\s*type:\s*(?:table|cards|card|gallery|list|board|kanban)\b/m.test(
+                    block.content
+                  )) ? (
                   renderBaseBlock ? (
                     <div
                       className="my-2 rounded-xl border border-neutral-200 bg-neutral-50/40 p-3.5 dark:border-neutral-800 dark:bg-[#1E1E1C]"
@@ -1507,7 +1517,8 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         block.type !== 'code' &&
                         (/\[\[[^\[\]\n]+\]\]/.test(block.content) ||
                           /\[[^\]\n]+\]\([^)\s\n]+\)/.test(block.content) ||
-                          /(?:^|[\s(])#[A-Za-z][A-Za-z0-9_/-]*/.test(block.content));
+                          /(?:^|[\s(])#[A-Za-z][A-Za-z0-9_/-]*/.test(block.content) ||
+                          hasInlineMarkdownFormatting(block.content));
                       const isEditingThisBlock = focusedBlockId === block.id;
                       const showLivePreview = hasInlineLinks && !isEditingThisBlock;
                       const segments = hasInlineLinks
@@ -1677,7 +1688,9 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                             >
                               {segments.map((seg, segIdx) =>
                                 seg.kind === 'text' ? (
-                                  <React.Fragment key={segIdx}>{seg.value}</React.Fragment>
+                                  <React.Fragment key={segIdx}>
+                                    {renderInlineMarkdownText(seg.value)}
+                                  </React.Fragment>
                                 ) : seg.kind === 'tag' ? (
                                   renderTagElement(seg, segIdx)
                                 ) : seg.kind === 'extlink' ? (

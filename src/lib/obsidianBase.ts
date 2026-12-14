@@ -115,13 +115,42 @@ function splitKeyValue(text: string): { key: string; valueRaw: string } | null {
   return null;
 }
 
+function hasUnclosedQuote(val: string): "'" | '"' | null {
+  const t = val.trim();
+  if (t.startsWith("'") && (t.length === 1 || !t.endsWith("'"))) return "'";
+  if (t.startsWith('"') && (t.length === 1 || !t.endsWith('"'))) return '"';
+  return null;
+}
+
 function parseYamlLines(raw: string): Record<string, unknown> {
+  const rawLines = raw.replace(/\r\n?/g, '\n').split('\n');
   const cleaned: YamlLine[] = [];
-  for (const rawLine of raw.replace(/\r\n?/g, '\n').split('\n')) {
-    const noComment = stripInlineComment(rawLine);
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const noComment = stripInlineComment(rawLines[i]);
     if (!noComment.trim()) continue;
     const indent = noComment.search(/\S/);
-    cleaned.push({ indent, text: noComment.slice(indent) });
+    let text = noComment.slice(indent);
+
+    // Join multi-line quoted scalars (e.g. long Obsidian Base formulas wrapped across lines)
+    const kv = splitKeyValue(text);
+    if (kv && kv.valueRaw) {
+      const openQuote = hasUnclosedQuote(kv.valueRaw);
+      if (openQuote) {
+        const parts = [text];
+        while (i + 1 < rawLines.length) {
+          i++;
+          const nextNoComment = stripInlineComment(rawLines[i]);
+          if (!nextNoComment.trim()) continue;
+          const nextTrimmed = nextNoComment.trim();
+          parts.push(nextTrimmed);
+          if (nextTrimmed.endsWith(openQuote)) break;
+        }
+        text = parts.join(' ');
+      }
+    }
+
+    cleaned.push({ indent, text });
   }
   if (cleaned.length === 0) return {};
 
@@ -607,6 +636,11 @@ function evalExpressionString(
     if (cmpMatch) {
       const [, fieldKey, op, rawRhs] = cmpMatch;
       const lhs = getNoteFieldValue(note, fieldKey, props, formulas, depth + 1).trim();
+      const rawRhsTrim = rawRhs.trim();
+      if (rawRhsTrim === 'null' || rawRhsTrim === '~') {
+        if (op === '==') return lhs === '';
+        if (op === '!=') return lhs !== '';
+      }
       const rhs = stripBaseQuote(rawRhs).trim();
       if (op === '==') return lhs.toLowerCase() === rhs.toLowerCase();
       if (op === '!=') return lhs.toLowerCase() !== rhs.toLowerCase();

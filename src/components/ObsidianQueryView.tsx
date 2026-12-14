@@ -161,16 +161,25 @@ export const ObsidianQueryView: React.FC<ObsidianQueryViewProps> = ({
     return out.slice(0, 120);
   }, [queryText, vault.notePaths, vault.notesByPath]);
 
+  const querySummary = useMemo(() => {
+    const lower = queryText.toLowerCase();
+    if (lower.includes('task-todo:')) return 'Tasks To Do';
+    if (lower.includes('task-done:')) return 'Completed Tasks';
+    if (lower.includes('tag:')) return 'Tagged Notes';
+    if (lower.includes('path:')) return 'Folder Query';
+    return 'Vault Query';
+  }, [queryText]);
+
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
           <Search className="size-3.5 text-blue-600 dark:text-blue-400" />
-          <span className="font-mono text-[11px] font-medium text-neutral-700 dark:text-neutral-200">
-            {queryText.trim() || 'Query'}
+          <span className="font-medium text-neutral-800 dark:text-neutral-100">
+            {querySummary}
           </span>
           <span className="rounded bg-neutral-100 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-            {matches.length}
+            {matches.length} {matches.length === 1 ? 'match' : 'matches'}
           </span>
         </div>
         {onChangeQuery && (
