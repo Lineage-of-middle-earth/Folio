@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Database,
   ExternalLink,
   FilePlus2,
   FileText,
@@ -56,6 +57,19 @@ interface BlockEditorProps {
   onOpenPageDoc?: (docId: string) => void;
   tagSuggestions?: string[];
   onSelectTag?: (tag: string) => void;
+  renderBaseBlock?: (
+    block: DocBlock,
+    onUpdateYaml: (nextYaml: string) => void
+  ) => React.ReactNode;
+  renderQueryBlock?: (
+    block: DocBlock,
+    onUpdateQuery: (nextQuery: string) => void
+  ) => React.ReactNode;
+  renderCalloutContent?: (
+    block: DocBlock,
+    onUpdateContent: (nextContent: string) => void
+  ) => React.ReactNode;
+  renderEmbeddedBase?: (target: string) => React.ReactNode;
 }
 
 interface SlashCommandOption {
@@ -183,6 +197,15 @@ const BLOCK_TYPE_OPTIONS: SlashCommandOption[] = [
     icon: <Link2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />,
   },
   {
+    type: 'base',
+    label: 'Obsidian Base',
+    shortLabel: 'Base',
+    shortcut: '/base',
+    hint: 'Embedded live database table / cards',
+    keywords: 'base database table cards obsidian',
+    icon: <Database className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />,
+  },
+  {
     type: 'page',
     label: 'Page (Sub-document)',
     shortLabel: 'Page',
@@ -202,6 +225,10 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   linkedPages,
   tagSuggestions = [],
   onSelectTag,
+  renderBaseBlock,
+  renderQueryBlock,
+  renderCalloutContent,
+  renderEmbeddedBase,
 }) => {
   const wikiLinks = useWikiLinks();
   const [customTagColors, setCustomTagColors] = useState<Record<string, TaskTagColorKey>>(
@@ -276,7 +303,9 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   };
 
   const availableOptions = BLOCK_TYPE_OPTIONS.filter(
-    (opt) => opt.type !== 'page' || Boolean(onCreateSubPage)
+    (opt) =>
+      (opt.type !== 'page' || Boolean(onCreateSubPage)) &&
+      (opt.type !== 'base' || Boolean(renderBaseBlock))
   );
 
   const filteredSlashOptions = availableOptions.filter((opt) => {
@@ -470,6 +499,18 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       return;
     }
 
+    if (type === 'base') {
+      const baseContent =
+        content.trim() ||
+        `views:\n  - type: table\n    name: Database\n    order:\n      - file.name\n      - file.folder\n      - file.tags\n      - file.mtime`;
+      updateBlock(blockId, { type: 'base', content: baseContent });
+      setSlashBlockId(null);
+      setSlashFilter('');
+      setMenuBlockId(null);
+      setTurnIntoOpen(false);
+      return;
+    }
+
     if (type === 'ai') {
       if (cleanSlash) {
         updateBlock(blockId, { content });
@@ -535,6 +576,11 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   };
 
   const handleContentChange = (block: DocBlock, val: string) => {
+    if (/^```base\s+/i.test(val) && block.type === 'paragraph' && renderBaseBlock) {
+      convertBlockType(block.id, 'base', false);
+      return;
+    }
+
     // Notion live Markdown shortcuts at start of block
     const prefixShortcuts: Array<[RegExp, DocBlockType, boolean?]> = [
       [/^# (.*)$/, 'h1'],
@@ -1146,7 +1192,55 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
               {/* Block Content */}
               <div className="relative min-w-0 flex-1">
-                {block.type === 'table' ? (
+                {block.type === 'base' ? (
+                  renderBaseBlock ? (
+                    <div
+                      className="my-2 rounded-xl border border-neutral-200 bg-neutral-50/40 p-3.5 dark:border-neutral-800 dark:bg-[#1E1E1C]"
+                      onFocus={() => setActiveBlockId(block.id)}
+                    >
+                      {renderBaseBlock(block, (nextYaml) =>
+                        updateBlock(block.id, { content: nextYaml })
+                      )}
+                    </div>
+                  ) : (
+                    <div className="my-1 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-[#141413]">
+                      <textarea
+                        value={block.content}
+                        rows={Math.max(4, block.content.split('\n').length)}
+                        onChange={(e) => updateBlock(block.id, { content: e.target.value })}
+                        className="w-full resize-y bg-transparent font-mono text-xs text-neutral-800 outline-none dark:text-neutral-200"
+                      />
+                    </div>
+                  )
+                ) : block.type === 'query' ? (
+                  renderQueryBlock ? (
+                    <div
+                      className="my-2 rounded-xl border border-neutral-200 bg-neutral-50/40 p-3.5 dark:border-neutral-800 dark:bg-[#1E1E1C]"
+                      onFocus={() => setActiveBlockId(block.id)}
+                    >
+                      {renderQueryBlock(block, (nextQuery) =>
+                        updateBlock(block.id, { content: nextQuery })
+                      )}
+                    </div>
+                  ) : (
+                    <div className="my-1 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-[#141413]">
+                      <textarea
+                        value={block.content}
+                        rows={Math.max(2, block.content.split('\n').length)}
+                        onChange={(e) => updateBlock(block.id, { content: e.target.value })}
+                        className="w-full resize-y bg-transparent font-mono text-xs text-neutral-800 outline-none dark:text-neutral-200"
+                      />
+                    </div>
+                  )
+                ) : block.type === 'callout' &&
+                  renderCalloutContent &&
+                  (Boolean(block.calloutTag) ||
+                    /```(?:base|query)/i.test(block.content) ||
+                    /!\[\[[^\[\]\n]+\.base/i.test(block.content)) ? (
+                  renderCalloutContent(block, (nextContent) =>
+                    updateBlock(block.id, { content: nextContent })
+                  )
+                ) : block.type === 'table' ? (
                   (() => {
                     const parsed = parseMarkdownTable(block.content);
                     const commitTable = (nextHeaders: string[], nextRows: string[][]) => {
@@ -1660,6 +1754,26 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                               ))}
                             </div>
                           )}
+
+                          {renderEmbeddedBase &&
+                            block.type === 'paragraph' &&
+                            (() => {
+                              const embedMatch = block.content
+                                .trim()
+                                .match(
+                                  /^!\[\[([^\[\]\n]+\.base)(?:#[^\[\]\n|]*)?(?:\|[^\[\]\n]*)?\]\]$/i
+                                );
+                              if (!embedMatch) return null;
+                              const embeddedNode = renderEmbeddedBase(
+                                embedMatch[1].trim()
+                              );
+                              if (!embeddedNode) return null;
+                              return (
+                                <div className="mt-2 rounded-xl border border-neutral-200 bg-neutral-50/40 p-3.5 dark:border-neutral-800 dark:bg-[#1E1E1C]">
+                                  {embeddedNode}
+                                </div>
+                              );
+                            })()}
                         </div>
                       );
                     })()}

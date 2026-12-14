@@ -3,7 +3,9 @@ import {
   ArrowDown,
   ArrowUp,
   Code2,
+  Columns3,
   Database,
+  FilePlus2,
   FileText,
   Folder,
   Hash,
@@ -35,6 +37,9 @@ import { TaskTagColorKey, getTaskTagColorTheme } from '../lib/tagColors';
 interface ObsidianDatabaseViewProps {
   vault: ObsidianVaultController;
   baseRecord?: ObsidianBaseRecord | null;
+  embedded?: boolean;
+  embeddedYaml?: string;
+  onChangeEmbeddedYaml?: (nextYaml: string) => void;
   customTagColors: Record<string, TaskTagColorKey>;
   onOpenNote: (path: string) => void;
   onOpenNoteInNewTab: (path: string) => void;
@@ -69,29 +74,47 @@ function isBuiltinColumn(colKey: string): boolean {
 export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
   vault,
   baseRecord = null,
+  embedded = false,
+  embeddedYaml,
+  onChangeEmbeddedYaml,
   customTagColors,
   onOpenNote,
   onOpenNoteInNewTab,
   onSelectTag,
 }) => {
+  const rawYamlSource = baseRecord
+    ? baseRecord.rawContent
+    : embeddedYaml !== undefined
+    ? embeddedYaml
+    : null;
   const parsedBase = useMemo(
     () =>
-      baseRecord
-        ? parseObsidianBase(baseRecord.rawContent, baseRecord.title)
+      rawYamlSource !== null
+        ? parseObsidianBase(
+            rawYamlSource,
+            baseRecord?.title || (embedded ? 'Database' : 'Database')
+          )
         : null,
-    [baseRecord]
+    [rawYamlSource, baseRecord?.title, embedded]
   );
 
   const [selectedViewIdx, setSelectedViewIdx] = useState(0);
-  const [fallbackLayout, setFallbackLayout] = useState<'table' | 'cards' | 'list'>(
+  const [fallbackLayout, setFallbackLayout] = useState<'table' | 'cards' | 'list' | 'board'>(
     'table'
   );
+  const [boardGroupByOverride, setBoardGroupByOverride] = useState<string>('');
+  const [draggedNotePath, setDraggedNotePath] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
+  const [creatingQuickNote, setCreatingQuickNote] = useState(false);
+  const [quickNoteTitle, setQuickNoteTitle] = useState('');
   const [showYamlEditor, setShowYamlEditor] = useState(false);
   const [dbSearch, setDbSearch] = useState('');
   const [dbFolderFilter, setDbFolderFilter] = useState('');
   const [dbTagFilter, setDbTagFilter] = useState('');
-  const [sortCol, setSortCol] = useState<string>('file.mtime');
-  const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
+  const [manualSort, setManualSort] = useState<{
+    col: string;
+    dir: 'ASC' | 'DESC';
+  } | null>(null);
   const [extraColumns, setExtraColumns] = useState<string[]>([]);
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnDraft, setNewColumnDraft] = useState('');
@@ -107,18 +130,20 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
       parsedBase.views[0]
     : null;
 
-  const effectiveLayout: 'table' | 'cards' | 'list' = activeViewConfig
+  const effectiveLayout: 'table' | 'cards' | 'list' | 'board' = activeViewConfig
     ? activeViewConfig.type
     : fallbackLayout;
 
-  const effectiveSortCol =
-    activeViewConfig && activeViewConfig.sort.length > 0 && sortCol === 'file.mtime'
-      ? activeViewConfig.sort[0].property
-      : sortCol;
-  const effectiveSortDir =
-    activeViewConfig && activeViewConfig.sort.length > 0 && sortCol === 'file.mtime'
-      ? activeViewConfig.sort[0].direction
-      : sortDir;
+  const effectiveSortCol = manualSort
+    ? manualSort.col
+    : activeViewConfig && activeViewConfig.sort.length > 0
+    ? activeViewConfig.sort[0].property
+    : 'file.mtime';
+  const effectiveSortDir = manualSort
+    ? manualSort.dir
+    : activeViewConfig && activeViewConfig.sort.length > 0
+    ? activeViewConfig.sort[0].direction
+    : 'DESC';
 
   // Build hydrated note rows (use stub records for notes still scanning)
   const allNoteEntries = useMemo(() => {
@@ -180,14 +205,18 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
   }, [activeViewConfig, discoveredPropKeys, extraColumns]);
 
   const filteredAndSortedRows = useMemo(() => {
+    const formulas = parsedBase?.formulas || {};
     const q = dbSearch.trim().toLowerCase();
     let list = allNoteEntries.filter(({ note, props }) => {
-      if (parsedBase?.filters && !evaluateBaseFilterNode(parsedBase.filters, note, props)) {
+      if (
+        parsedBase?.filters &&
+        !evaluateBaseFilterNode(parsedBase.filters, note, props, formulas)
+      ) {
         return false;
       }
       if (
         activeViewConfig?.filters &&
-        !evaluateBaseFilterNode(activeViewConfig.filters, note, props)
+        !evaluateBaseFilterNode(activeViewConfig.filters, note, props, formulas)
       ) {
         return false;
       }
@@ -221,18 +250,29 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
       return true;
     });
 
+    const sortRules = manualSort
+      ? [{ property: manualSort.col, direction: manualSort.dir }]
+      : activeViewConfig && activeViewConfig.sort.length > 0
+      ? activeViewConfig.sort
+      : [{ property: effectiveSortCol, direction: effectiveSortDir }];
+
     list = [...list].sort((a, b) => {
-      const valA = getNoteFieldValue(a.note, effectiveSortCol, a.props);
-      const valB = getNoteFieldValue(b.note, effectiveSortCol, b.props);
-      const numA = Number(valA);
-      const numB = Number(valB);
-      let cmp = 0;
-      if (valA !== '' && valB !== '' && !Number.isNaN(numA) && !Number.isNaN(numB)) {
-        cmp = numA - numB;
-      } else {
-        cmp = valA.localeCompare(valB, undefined, { sensitivity: 'base' });
+      for (const rule of sortRules) {
+        const valA = getNoteFieldValue(a.note, rule.property, a.props, formulas);
+        const valB = getNoteFieldValue(b.note, rule.property, b.props, formulas);
+        const numA = Number(valA);
+        const numB = Number(valB);
+        let cmp = 0;
+        if (valA !== '' && valB !== '' && !Number.isNaN(numA) && !Number.isNaN(numB)) {
+          cmp = numA - numB;
+        } else {
+          cmp = valA.localeCompare(valB, undefined, { sensitivity: 'base' });
+        }
+        if (cmp !== 0) {
+          return rule.direction === 'ASC' ? cmp : -cmp;
+        }
       }
-      return effectiveSortDir === 'ASC' ? cmp : -cmp;
+      return 0;
     });
 
     if (activeViewConfig?.limit && activeViewConfig.limit > 0) {
@@ -247,6 +287,7 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
     dbTagFilter,
     effectiveSortCol,
     effectiveSortDir,
+    manualSort,
     parsedBase,
   ]);
 
@@ -261,12 +302,12 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
   }, [vault.notePaths]);
 
   const handleToggleSort = (col: string) => {
-    if (sortCol === col) {
-      setSortDir((d) => (d === 'ASC' ? 'DESC' : 'ASC'));
-    } else {
-      setSortCol(col);
-      setSortDir('ASC');
-    }
+    setManualSort((prev) => {
+      if (prev && prev.col === col) {
+        return { col, dir: prev.dir === 'ASC' ? 'DESC' : 'ASC' };
+      }
+      return { col, dir: 'ASC' };
+    });
   };
 
   const commitCellEdit = (note: ObsidianNoteRecord, propKey: string, val: string) => {
@@ -295,6 +336,63 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
       ? `${dbFolderFilter.split('/').pop()} Database`
       : 'Vault Database';
     await vault.createBaseFile('', baseName, yaml || DEFAULT_OBSIDIAN_BASE_YAML);
+  };
+
+  const handleQuickCreateNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = quickNoteTitle.trim() || `Note ${vault.notePaths.length + 1}`;
+    const targetFolder =
+      dbFolderFilter && dbFolderFilter !== 'Vault root' ? dbFolderFilter : '';
+    const createdPath = await vault.createNote(targetFolder, title);
+    setQuickNoteTitle('');
+    setCreatingQuickNote(false);
+    if (createdPath) {
+      onOpenNote(createdPath);
+    }
+  };
+
+  // Effective groupBy property for Board / Kanban view
+  const effectiveBoardGroupBy = useMemo(() => {
+    if (boardGroupByOverride) return boardGroupByOverride;
+    if (activeViewConfig?.groupBy) return activeViewConfig.groupBy;
+    if (discoveredPropKeys.some((k) => k.toLowerCase() === 'status')) return 'status';
+    if (discoveredPropKeys.some((k) => k.toLowerCase() === 'priority')) return 'priority';
+    if (discoveredPropKeys.length > 0) return discoveredPropKeys[0];
+    return 'file.folder';
+  }, [activeViewConfig?.groupBy, boardGroupByOverride, discoveredPropKeys]);
+
+  const boardGroups = useMemo(() => {
+    const map = new Map<string, typeof filteredAndSortedRows>();
+    const formulas = parsedBase?.formulas || {};
+    for (const row of filteredAndSortedRows) {
+      const rawVal = getNoteFieldValue(row.note, effectiveBoardGroupBy, row.props, formulas).trim();
+      const bucket = rawVal || 'Unassigned';
+      const existing = map.get(bucket);
+      if (existing) {
+        existing.push(row);
+      } else {
+        map.set(bucket, [row]);
+      }
+    }
+    const entries = Array.from(map.entries());
+    entries.sort(([a], [b]) => {
+      if (a === 'Unassigned') return 1;
+      if (b === 'Unassigned') return -1;
+      return a.localeCompare(b, undefined, { sensitivity: 'base' });
+    });
+    return entries;
+  }, [effectiveBoardGroupBy, filteredAndSortedRows, parsedBase?.formulas]);
+
+  const getNoteExcerpt = (note: ObsidianNoteRecord): string => {
+    for (const b of note.blocks) {
+      if (b.type === 'paragraph' || b.type === 'quote' || b.type === 'bullet') {
+        const clean = b.content.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => a || t).trim();
+        if (clean) {
+          return clean.length > 110 ? `${clean.slice(0, 107)}...` : clean;
+        }
+      }
+    }
+    return '';
   };
 
   const renderCellValue = (
@@ -385,9 +483,18 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
     }
 
     if (isBuiltinColumn(colKey)) {
-      const val = getNoteFieldValue(note, colKey, props);
+      const val = getNoteFieldValue(note, colKey, props, parsedBase?.formulas);
       return (
         <span className="font-mono text-xs text-neutral-600 tabular-nums dark:text-neutral-400">
+          {val || '—'}
+        </span>
+      );
+    }
+
+    if (lower.startsWith('formula.')) {
+      const val = getNoteFieldValue(note, colKey, props, parsedBase?.formulas);
+      return (
+        <span className="text-xs font-medium text-neutral-800 dark:text-neutral-200">
           {val || '—'}
         </span>
       );
@@ -398,7 +505,12 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
     const isEditing =
       editingCell?.path === note.path &&
       editingCell?.propKey.toLowerCase() === propName.toLowerCase();
-    const currentValue = getNoteFieldValue(note, colKey, props);
+    const currentValue = getNoteFieldValue(
+      note,
+      colKey,
+      props,
+      parsedBase?.formulas
+    );
 
     if (isEditing) {
       return (
@@ -468,6 +580,8 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
                       <LayoutGrid className="size-3.5" />
                     ) : v.type === 'list' ? (
                       <List className="size-3.5" />
+                    ) : v.type === 'board' ? (
+                      <Columns3 className="size-3.5" />
                     ) : (
                       <Table2 className="size-3.5" />
                     )}
@@ -514,6 +628,18 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
                 <List className="size-3.5" />
                 <span>List</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setFallbackLayout('board')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  fallbackLayout === 'board'
+                    ? 'bg-white text-neutral-900 shadow-2xs dark:bg-[#191918] dark:text-neutral-100'
+                    : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400'
+                }`}
+              >
+                <Columns3 className="size-3.5" />
+                <span>Board</span>
+              </button>
             </div>
           )}
 
@@ -524,7 +650,20 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!baseRecord ? (
+          {embeddedYaml !== undefined ? (
+            <button
+              type="button"
+              onClick={() => setShowYamlEditor((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                showYamlEditor
+                  ? 'border-[var(--folio-action)] bg-[var(--folio-tint)] text-[var(--folio-ink)]'
+                  : 'border-[var(--folio-line)] bg-[var(--folio-panel)] text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Code2 className="size-3.5" />
+              <span>{showYamlEditor ? 'View Database' : 'Edit Base YAML'}</span>
+            </button>
+          ) : !baseRecord ? (
             <button
               type="button"
               onClick={() => void handleCreateBaseSnapshot()}
@@ -659,21 +798,65 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
               <span>Property</span>
             </button>
           )}
+
+          {creatingQuickNote ? (
+            <form onSubmit={(e) => void handleQuickCreateNote(e)} className="flex items-center gap-1">
+              <input
+                autoFocus
+                type="text"
+                value={quickNoteTitle}
+                onChange={(e) => setQuickNoteTitle(e.target.value)}
+                placeholder="New note title..."
+                className="w-40 rounded-lg border border-[var(--folio-action)] bg-[var(--folio-panel)] px-2 py-1 text-xs outline-none dark:text-neutral-100"
+              />
+              <button
+                type="submit"
+                className="rounded-lg folio-primary px-2.5 py-1 text-xs font-medium text-white"
+              >
+                Create
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingQuickNote(false);
+                  setQuickNoteTitle('');
+                }}
+                className="rounded-lg px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setCreatingQuickNote(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              <FilePlus2 className="size-3.5" />
+              <span>New Note</span>
+            </button>
+          )}
         </div>
       )}
 
       {/* Raw .base YAML Source Mode */}
-      {baseRecord && showYamlEditor ? (
+      {rawYamlSource !== null && showYamlEditor ? (
         <div className="space-y-2">
           <textarea
-            value={baseRecord.rawContent}
-            onChange={(e) => vault.updateBaseRaw(baseRecord.path, e.target.value)}
-            rows={18}
+            value={rawYamlSource}
+            onChange={(e) => {
+              if (baseRecord) {
+                vault.updateBaseRaw(baseRecord.path, e.target.value);
+              } else if (onChangeEmbeddedYaml) {
+                onChangeEmbeddedYaml(e.target.value);
+              }
+            }}
+            rows={embedded ? 14 : 18}
             spellCheck={false}
             className="w-full rounded-xl border border-[var(--folio-line)] bg-[var(--folio-panel)] p-4 font-mono text-xs leading-relaxed text-neutral-900 outline-none focus:border-[var(--folio-action)] dark:text-neutral-100"
           />
           <p className="text-xs text-neutral-500 dark:text-neutral-400">
-            Obsidian Bases YAML syntax (`filters`, `properties`, `views`, `order`, `sort`, `limit`). Changes sync automatically to live disk vaults.
+            Obsidian Bases YAML syntax (`filters`, `formulas`, `properties`, `views`, `order`, `sort`, `limit`). Changes sync automatically to disk.
           </p>
         </div>
       ) : effectiveLayout === 'table' ? (
@@ -739,13 +922,34 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
         </div>
       ) : effectiveLayout === 'cards' ? (
         /* CARDS VIEW */
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredAndSortedRows.map(({ note, props }) => (
+        filteredAndSortedRows.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--folio-line)] px-4 py-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
+            No notes match the current database filters.
+          </div>
+        ) : (
+        <div
+          className={
+            embedded
+              ? 'grid grid-cols-1 gap-3 sm:grid-cols-2'
+              : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3'
+          }
+        >
+          {filteredAndSortedRows.map(({ note, props }) => {
+            const excerpt = getNoteExcerpt(note);
+            const cardCols = columns
+              .filter(
+                (c) =>
+                  !['file.name', 'name', 'title', 'file.folder', 'folder', 'file.tags', 'tags'].includes(
+                    c.toLowerCase()
+                  )
+              )
+              .slice(0, 5);
+            return (
             <div
               key={note.path}
-              className="group/dbcard flex flex-col justify-between rounded-xl border border-[var(--folio-line)] bg-[var(--folio-panel)] p-4 transition-colors hover:border-[var(--folio-action)]/45"
+              className="group/dbcard flex min-w-0 flex-col justify-between overflow-hidden rounded-xl border border-[var(--folio-line)] bg-[var(--folio-panel)] p-4 transition-colors hover:border-[var(--folio-action)]/45"
             >
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <button
                     type="button"
@@ -756,59 +960,285 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
                         onOpenNoteInNewTab(note.path);
                       }
                     }}
-                    className="text-left text-sm font-semibold text-neutral-900 hover:text-blue-600 dark:text-neutral-100 dark:hover:text-blue-400"
+                    className="min-w-0 flex-1 text-left text-sm font-semibold text-neutral-900 hover:text-blue-600 dark:text-neutral-100 dark:hover:text-blue-400"
                   >
-                    {note.title}
+                    <span className="block break-words">{note.title}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onOpenNoteInNewTab(note.path)}
-                    className="rounded p-1 text-neutral-400 opacity-0 hover:bg-neutral-200/70 hover:text-neutral-900 group-hover/dbcard:opacity-100 dark:hover:bg-neutral-700"
+                    className="shrink-0 rounded p-1 text-neutral-400 opacity-0 hover:bg-neutral-200/70 hover:text-neutral-900 group-hover/dbcard:opacity-100 dark:hover:bg-neutral-700"
                     title="Open in new tab"
                   >
                     <SquarePlus className="size-3.5" />
                   </button>
                 </div>
-                <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
                   {getParentFolderPath(note.path) || 'Vault root'}
                 </div>
-                {props.filter((p) => p.key.toLowerCase() !== 'tags').length > 0 && (
+                {excerpt && (
+                  <p className="line-clamp-2 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                    {excerpt}
+                  </p>
+                )}
+                {cardCols.length > 0 ? (
+                  <div className="space-y-1.5 pt-1 text-xs">
+                    {cardCols.map((colKey) => {
+                      const canEdit = !isBuiltinColumn(colKey) && !colKey.toLowerCase().startsWith('formula.');
+                      const propName = colKey.replace(/^note\./i, '');
+                      const val = getNoteFieldValue(
+                        note,
+                        colKey,
+                        props,
+                        parsedBase?.formulas
+                      );
+                      const isEditingCardCell =
+                        canEdit &&
+                        editingCell?.path === note.path &&
+                        editingCell?.propKey.toLowerCase() === propName.toLowerCase();
+                      return (
+                        <div key={colKey} className="flex items-center justify-between gap-2">
+                          <span className="shrink-0 text-neutral-400">
+                            {formatBaseColumnLabel(colKey, parsedBase?.properties)}
+                          </span>
+                          {isEditingCardCell ? (
+                            <input
+                              autoFocus
+                              type="text"
+                              value={cellDraft}
+                              onChange={(e) => setCellDraft(e.target.value)}
+                              onBlur={() => commitCellEdit(note, propName, cellDraft)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  commitCellEdit(note, propName, cellDraft);
+                                } else if (e.key === 'Escape') {
+                                  setEditingCell(null);
+                                  setCellDraft('');
+                                }
+                              }}
+                              className="w-32 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-neutral-900 outline-none dark:bg-neutral-900 dark:text-neutral-100"
+                            />
+                          ) : canEdit ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCell({ path: note.path, propKey: propName });
+                                setCellDraft(val);
+                              }}
+                              title="Click to edit property"
+                              className="min-w-0 truncate rounded px-1 py-0.5 text-right font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                            >
+                              {val || <span className="text-neutral-300 dark:text-neutral-600">—</span>}
+                            </button>
+                          ) : (
+                            <span className="min-w-0 truncate font-medium text-neutral-700 dark:text-neutral-300">
+                              {val || '—'}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : props.filter((p) => p.key.toLowerCase() !== 'tags').length > 0 ? (
                   <div className="space-y-1 pt-1 text-xs">
                     {props
                       .filter((p) => p.key.toLowerCase() !== 'tags')
                       .slice(0, 4)
                       .map((p) => (
                         <div key={p.key} className="flex items-center justify-between gap-2">
-                          <span className="text-neutral-400">{p.key}</span>
-                          <span className="truncate font-medium text-neutral-700 dark:text-neutral-300">
+                          <span className="shrink-0 text-neutral-400">{p.key}</span>
+                          <span className="min-w-0 truncate font-medium text-neutral-700 dark:text-neutral-300">
                             {p.value || '—'}
                           </span>
                         </div>
                       ))}
                   </div>
-                )}
+                ) : null}
               </div>
               {note.tags.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1 border-t border-[var(--folio-line)] pt-2">
                   {note.tags.slice(0, 4).map((t) => {
                     const theme = getTaskTagColorTheme(t, customTagColors);
                     return (
-                      <span
+                      <button
                         key={t}
-                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${theme.filterInactiveClass}`}
+                        type="button"
+                        onClick={() => {
+                          if (onSelectTag) onSelectTag(t);
+                          else setDbTagFilter((curr) => (curr === t ? '' : t));
+                        }}
+                        className={`inline-flex max-w-full items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${theme.filterInactiveClass}`}
                       >
-                        <Hash className="size-2.5 opacity-75" />
-                        {t}
-                      </span>
+                        <Hash className="size-2.5 shrink-0 opacity-75" />
+                        <span className="truncate">{t}</span>
+                      </button>
                     );
                   })}
                 </div>
               )}
             </div>
-          ))}
+          );
+          })}
+        </div>
+        )
+      ) : effectiveLayout === 'board' ? (
+        /* BOARD / KANBAN VIEW */
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+            <div className="flex items-center gap-2">
+              <span>Group by:</span>
+              <select
+                value={effectiveBoardGroupBy}
+                onChange={(e) => setBoardGroupByOverride(e.target.value)}
+                aria-label="Group board by property"
+                className="rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] px-2 py-1 text-xs font-medium text-neutral-800 dark:text-neutral-200"
+              >
+                <option value="status">status</option>
+                <option value="priority">priority</option>
+                <option value="file.folder">Folder</option>
+                {discoveredPropKeys
+                  .filter((k) => k.toLowerCase() !== 'status' && k.toLowerCase() !== 'priority')
+                  .map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            {!isBuiltinColumn(effectiveBoardGroupBy) && (
+              <span className="text-[11px] text-neutral-400">
+                Drag cards between columns to update `{effectiveBoardGroupBy}`
+              </span>
+            )}
+          </div>
+
+          {filteredAndSortedRows.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[var(--folio-line)] px-4 py-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
+              No notes match the current database filters.
+            </div>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto pb-2">
+              {boardGroups.map(([groupName, groupRows]) => {
+                const isWritableGroup = !isBuiltinColumn(effectiveBoardGroupBy);
+                const isDropTarget = dragOverColumn === groupName;
+                return (
+                  <div
+                    key={groupName}
+                    onDragOver={(e) => {
+                      if (!isWritableGroup || !draggedNotePath) return;
+                      e.preventDefault();
+                      setDragOverColumn(groupName);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverColumn === groupName) setDragOverColumn(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!isWritableGroup || !draggedNotePath) return;
+                      e.preventDefault();
+                      const cleanProp = effectiveBoardGroupBy.replace(/^note\./i, '');
+                      const nextVal = groupName === 'Unassigned' ? '' : groupName;
+                      vault.updateNoteProperty(draggedNotePath, cleanProp, nextVal);
+                      setDraggedNotePath(null);
+                      setDragOverColumn(null);
+                    }}
+                    className={`flex min-w-[250px] max-w-[290px] flex-1 shrink-0 flex-col rounded-xl border p-2.5 transition-colors ${
+                      isDropTarget
+                        ? 'border-[var(--folio-action)] bg-[var(--folio-tint)]/40'
+                        : 'border-[var(--folio-line)] bg-[var(--folio-paper)]'
+                    }`}
+                  >
+                    <div className="mb-2.5 flex items-center justify-between gap-2 px-1">
+                      <span className="truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                        {groupName}
+                      </span>
+                      <span className="rounded-full bg-neutral-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                        {groupRows.length}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {groupRows.map(({ note, props }) => (
+                        <div
+                          key={note.path}
+                          draggable={isWritableGroup}
+                          onDragStart={() => setDraggedNotePath(note.path)}
+                          onDragEnd={() => {
+                            setDraggedNotePath(null);
+                            setDragOverColumn(null);
+                          }}
+                          className={`group/bcard rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] p-3 shadow-2xs transition-colors hover:border-[var(--folio-action)]/45 ${
+                            isWritableGroup ? 'cursor-grab active:cursor-grabbing' : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenNote(note.path)}
+                              className="min-w-0 flex-1 text-left text-xs font-semibold text-neutral-900 hover:text-blue-600 dark:text-neutral-100 dark:hover:text-blue-400"
+                            >
+                              <span className="block break-words">{note.title}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenNoteInNewTab(note.path)}
+                              className="shrink-0 rounded p-0.5 text-neutral-400 opacity-0 hover:bg-neutral-200/70 hover:text-neutral-900 group-hover/bcard:opacity-100 dark:hover:bg-neutral-700"
+                              title="Open in new tab"
+                            >
+                              <SquarePlus className="size-3" />
+                            </button>
+                          </div>
+                          <div className="mt-1 truncate text-[10px] text-neutral-400">
+                            {getParentFolderPath(note.path) || 'Vault root'}
+                          </div>
+                          {note.tags.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1">
+                              {note.tags.slice(0, 3).map((t) => {
+                                const theme = getTaskTagColorTheme(t, customTagColors);
+                                return (
+                                  <span
+                                    key={t}
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${theme.filterInactiveClass}`}
+                                  >
+                                    #{t}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {props
+                            .filter(
+                              (p) =>
+                                p.key.toLowerCase() !== 'tags' &&
+                                p.key.toLowerCase() !== effectiveBoardGroupBy.toLowerCase()
+                            )
+                            .slice(0, 2)
+                            .map((p) => (
+                              <div
+                                key={p.key}
+                                className="mt-1.5 flex items-center justify-between gap-2 text-[10px]"
+                              >
+                                <span className="text-neutral-400">{p.key}</span>
+                                <span className="truncate font-medium text-neutral-600 dark:text-neutral-300">
+                                  {p.value}
+                                </span>
+                              </div>
+                            ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : (
         /* LIST VIEW */
+        filteredAndSortedRows.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--folio-line)] px-4 py-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
+            No notes match the current database filters.
+          </div>
+        ) : (
         <div className="divide-y divide-[var(--folio-line)] rounded-xl border border-[var(--folio-line)] bg-[var(--folio-panel)]">
           {filteredAndSortedRows.map(({ note }) => (
             <div
@@ -852,6 +1282,7 @@ export const ObsidianDatabaseView: React.FC<ObsidianDatabaseViewProps> = ({
             </div>
           ))}
         </div>
+        )
       )}
     </div>
   );

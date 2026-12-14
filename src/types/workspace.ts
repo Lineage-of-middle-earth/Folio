@@ -33,6 +33,8 @@ export type DocBlockType =
   | 'code'
   | 'divider'
   | 'table'
+  | 'base'
+  | 'query'
   | 'page';
 
 export interface DocBlock {
@@ -40,6 +42,7 @@ export interface DocBlock {
   type: DocBlockType;
   content: string;
   checked?: boolean;
+  calloutTag?: string;
   docId?: string;
   docUrl?: string;
 }

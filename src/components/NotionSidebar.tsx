@@ -1,3 +1,4 @@
+import { IS_ARTIFACT, FULL_APP_URL } from '../lib/artifactMode';
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -81,7 +82,7 @@ interface NotionSidebarProps {
   onDeleteStandalonePagePermanently: (page: StandalonePage) => void;
   onImportFromDrive: () => void;
   onConnectGoogle?: () => void;
-  onLogout: () => void;
+  onLogout?: () => void;
   obsidianConnected?: boolean;
   obsidianNoteCount?: number;
   obsidianDirtyCount?: number;
@@ -1055,6 +1056,19 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
 
         {/* Footer Account Controls */}
         <div className="border-t border-neutral-200/80 px-3 py-2.5 dark:border-neutral-800 space-y-2">
+          {IS_ARTIFACT && (
+            <div className="rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-[11px] leading-snug text-neutral-600 dark:border-neutral-700 dark:bg-[#191918] dark:text-neutral-300">
+              <p>Preview of Folio. Your pages and tasks are saved in this browser only.</p>
+              <a
+                href={FULL_APP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-block font-medium text-blue-600 hover:underline dark:text-blue-400"
+              >
+                Open the full app for Google sync and Gemini
+              </a>
+            </div>
+          )}
           {isGuestMode && onConnectGoogle && (
             <button
               type="button"
@@ -1086,6 +1100,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
                 <Settings className="h-3.5 w-3.5" />
               </button>
             )}
+            {onLogout && (
             <button
               type="button"
               onClick={onLogout}
@@ -1095,6 +1110,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
             >
               <LogOut className="h-3.5 w-3.5" />
             </button>
+            )}
           </div>
         </div>
       </aside>

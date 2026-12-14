@@ -403,6 +403,7 @@ export function markdownToBlocks(body: string): DocBlock[] {
 
     // Fenced code block ```
     if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim().toLowerCase();
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
@@ -414,7 +415,7 @@ export function markdownToBlocks(body: string): DocBlock[] {
       }
       blocks.push({
         id: uid('blk'),
-        type: 'code',
+        type: lang === 'base' ? 'base' : lang === 'query' ? 'query' : 'code',
         content: codeLines.join('\n'),
       });
       continue;
@@ -502,12 +503,14 @@ export function markdownToBlocks(body: string): DocBlock[] {
       continue;
     }
 
-    // Obsidian callout (> [!note] Title)
-    const calloutMatch = line.match(/^>\s*\[!([A-Za-z0-9_-]+)\]\s*(.*)$/);
+    // Obsidian callout (> [!note] Title, or foldable > [!todo]+ / > [!note]- Title)
+    const calloutMatch = line.match(/^>\s*\[!([A-Za-z0-9_-]+)\]([+-])?\s*(.*)$/);
     if (calloutMatch) {
+      const cType = calloutMatch[1];
+      const foldMark = calloutMatch[2] || '';
       const parts: string[] = [];
-      if (calloutMatch[2].trim()) {
-        parts.push(calloutMatch[2].trim());
+      if (calloutMatch[3].trim()) {
+        parts.push(calloutMatch[3].trim());
       }
       i++;
       while (i < lines.length && lines[i].startsWith('>')) {
@@ -517,6 +520,7 @@ export function markdownToBlocks(body: string): DocBlock[] {
       blocks.push({
         id: uid('blk'),
         type: 'callout',
+        calloutTag: foldMark ? `${cType}|${foldMark}` : cType,
         content: parts.join('\n').trim(),
       });
       continue;
@@ -601,11 +605,13 @@ export function blocksToMarkdown(
       }
       case 'callout': {
         const cLines = (block.content || '').split('\n');
+        const [rawType, rawFold] = (block.calloutTag || 'note').split('|');
+        const marker = `[!${rawType || 'note'}]${rawFold || ''}`;
         if (cLines.length <= 1) {
-          outLines.push(`> [!note]\n> ${cLines[0] || ''}`);
+          outLines.push(`> ${marker}\n> ${cLines[0] || ''}`);
         } else {
           outLines.push(
-            `> [!note] ${cLines[0]}\n${cLines
+            `> ${marker} ${cLines[0]}\n${cLines
               .slice(1)
               .map((l) => `> ${l}`)
               .join('\n')}`
@@ -615,6 +621,12 @@ export function blocksToMarkdown(
       }
       case 'code':
         outLines.push(`\`\`\`\n${block.content}\n\`\`\``);
+        break;
+      case 'base':
+        outLines.push(`\`\`\`base\n${block.content}\n\`\`\``);
+        break;
+      case 'query':
+        outLines.push(`\`\`\`query\n${block.content}\n\`\`\``);
         break;
       case 'divider':
         outLines.push('---');

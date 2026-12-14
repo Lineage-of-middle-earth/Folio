@@ -1,3 +1,4 @@
+import { safePushState } from '../lib/artifactMode';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -406,11 +407,11 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
     if (activeSubPage === 'starred' && currentSub !== 'starred') {
       params.set('view', 'daily');
       params.set('sub', 'starred');
-      window.history.pushState(null, '', `${window.location.pathname}?${params.toString()}`);
+      safePushState(`${window.location.pathname}?${params.toString()}`);
     } else if (activeSubPage === 'planner' && currentSub === 'starred') {
       params.delete('sub');
       const qs = params.toString();
-      window.history.pushState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+      safePushState(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
     }
   }, [activeSubPage]);
 

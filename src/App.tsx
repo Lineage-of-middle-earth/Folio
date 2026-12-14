@@ -65,6 +65,7 @@ import {
   saveGuestStandalonePages,
   setGuestModeStored,
 } from './lib/guestWorkspace';
+import { IS_ARTIFACT, safePushState, safeReplaceState } from './lib/artifactMode';
 import { COVER_PRESETS, getCoverPresetByIndex } from './lib/coverAssets';
 import {
   DocBlock,
@@ -482,12 +483,12 @@ export default function App() {
     if (!hasMountedUrlSyncRef.current) {
       hasMountedUrlSyncRef.current = true;
       if (nextUrl !== currentUrl) {
-        window.history.replaceState(null, '', nextUrl);
+        safeReplaceState(nextUrl);
       }
       return;
     }
     if (nextUrl !== currentUrl) {
-      window.history.pushState(null, '', nextUrl);
+      safePushState(nextUrl);
     }
   }, [
     isAuthChecking,
@@ -744,6 +745,16 @@ export default function App() {
   }, [isGuestMode, needsAuth, user?.uid, isLoadingWorkspace, projects, standalonePages, rootFolder]);
 
   useEffect(() => {
+    if (IS_ARTIFACT) {
+      // The artifact preview cannot reach Google, so it always runs as a guest.
+      setIsGuestMode(true);
+      setUser(GUEST_USER_PROFILE);
+      setToken(null);
+      setNeedsAuth(false);
+      setIsAuthChecking(false);
+      bootstrapGuestWorkspace();
+      return;
+    }
     const unsub = initAuth(
       (authUser, accessToken) => {
         setGuestModeStored(false);
@@ -4056,8 +4067,8 @@ export default function App() {
         onImportFromDrive={() =>
           setLinkModalState({ open: true, mode: 'import-project' })
         }
-        onConnectGoogle={handleLogin}
-        onLogout={handleLogout}
+        onConnectGoogle={IS_ARTIFACT ? undefined : handleLogin}
+        onLogout={IS_ARTIFACT ? undefined : handleLogout}
         obsidianConnected={obsidianVault.vaults.some(
           (v) => v.mode === 'live-fs' || v.mode === 'fallback-import'
         )}

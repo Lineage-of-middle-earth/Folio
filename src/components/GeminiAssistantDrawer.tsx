@@ -1,3 +1,4 @@
+import { IS_ARTIFACT, FULL_APP_URL } from '../lib/artifactMode';
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
@@ -409,7 +410,23 @@ export const GeminiAssistantDrawer: React.FC<GeminiAssistantDrawerProps> = ({
         </div>
 
         {/* Missing API Key Banner */}
-        {!hasKey && (
+        {IS_ARTIFACT && (
+          <div className="m-4 flex shrink-0 flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <span className="font-medium">Gemini isn&apos;t available in this preview</span>
+            <p className="text-[11px] leading-relaxed opacity-90">
+              The preview can&apos;t reach Google, so the assistant can&apos;t send messages here.
+            </p>
+            <a
+              href={FULL_APP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="self-start font-medium text-blue-700 hover:underline dark:text-blue-300"
+            >
+              Use Gemini in the full app
+            </a>
+          </div>
+        )}
+        {!IS_ARTIFACT && !hasKey && (
           <div className="m-4 flex shrink-0 flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
             <div className="flex items-center gap-2 font-medium">
               <KeyRound className="h-4 w-4 shrink-0" />

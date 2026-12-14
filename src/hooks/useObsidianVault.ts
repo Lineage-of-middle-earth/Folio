@@ -1,3 +1,4 @@
+import { IS_ARTIFACT, FULL_APP_URL } from '../lib/artifactMode';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DocBlock,
@@ -627,7 +628,9 @@ export function useObsidianVault({
       }
       if (err instanceof DOMException && err.name === 'SecurityError') {
         setError(
-          'Direct folder access is restricted inside an embedded preview frame. Open Folio in a full browser tab for live disk writes, or use "Import folder" below right now.'
+          IS_ARTIFACT
+            ? `This preview isn't allowed to connect to folders on your computer. Open Folio at ${FULL_APP_URL} to connect your vault, or use "Import vault" here to work on a copy.`
+            : 'Direct folder access is restricted inside an embedded preview frame. Open Folio in a full browser tab for live disk writes, or use "Import vault" to work on a copy.'
         );
         return false;
       }

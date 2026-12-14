@@ -338,6 +338,10 @@ export function docBlocksToPlainText(blocks: DocBlock[]): string {
           return content ? `Note: ${content}` : '';
         case 'code':
           return content ? `\`\`\`\n${content}\n\`\`\`` : '';
+        case 'base':
+          return content ? `\`\`\`base\n${content}\n\`\`\`` : '';
+        case 'query':
+          return content ? `\`\`\`query\n${content}\n\`\`\`` : '';
         case 'divider':
           return '---';
         case 'table':
@@ -359,6 +363,7 @@ export function markdownToDocBlocks(markdown: string): DocBlock[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const result: DocBlock[] = [];
   let inCodeBlock = false;
+  let codeLang = '';
   let codeLines: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -369,13 +374,15 @@ export function markdownToDocBlocks(markdown: string): DocBlock[] {
       if (inCodeBlock) {
         result.push({
           id: uid('blk'),
-          type: 'code',
+          type: codeLang === 'base' ? 'base' : codeLang === 'query' ? 'query' : 'code',
           content: codeLines.join('\n'),
         });
         codeLines = [];
+        codeLang = '';
         inCodeBlock = false;
       } else {
         inCodeBlock = true;
+        codeLang = trimmed.slice(3).trim().toLowerCase();
       }
       continue;
     }

@@ -1,3 +1,4 @@
+import { IS_ARTIFACT, FULL_APP_URL } from '../lib/artifactMode';
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import {
@@ -27,6 +28,7 @@ import {
   Home,
   Link2,
   ListTree,
+  Network,
   Palette,
   Plus,
   RefreshCw,
@@ -64,7 +66,10 @@ import {
 } from '../lib/tagColors';
 import { useWikiLinks } from '../lib/wikiLinkContext';
 import { BlockEditor } from './BlockEditor';
+import { ObsidianCalloutRichView } from './ObsidianCalloutRichView';
 import { ObsidianDatabaseView } from './ObsidianDatabaseView';
+import { ObsidianGraphView } from './ObsidianGraphView';
+import { ObsidianQueryView } from './ObsidianQueryView';
 import './ObsidianVaultView.css';
 
 interface ObsidianVaultViewProps {
@@ -114,7 +119,8 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   fullWidth = false,
 }) => {
   const [editorMode, setEditorMode] = useState<'blocks' | 'markdown'>('blocks');
-  const [vaultHomeView, setVaultHomeView] = useState<'overview' | 'database'>('overview');
+  const [vaultHomeView, setVaultHomeView] = useState<'overview' | 'database' | 'graph'>('overview');
+  const [showNoteGraphOverlay, setShowNoteGraphOverlay] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
@@ -164,8 +170,6 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   const [savedVaultTags, setSavedVaultTags] = useState<string[]>(() =>
     loadProjectTags(vaultTagStorageId)
   );
-  const [showExplorerTagCreator, setShowExplorerTagCreator] = useState(false);
-  const [explorerTagDraft, setExplorerTagDraft] = useState('');
   const [showNoteTagMenu, setShowNoteTagMenu] = useState(false);
   const [noteTagDraft, setNoteTagDraft] = useState('');
   const [colorPickerTag, setColorPickerTag] = useState<string | null>(null);
@@ -367,38 +371,70 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
   }, [vault]);
 
   const query = useDeferredValue(searchQuery.trim().toLowerCase());
+  const isTagSearch = query.startsWith('#');
+  const cleanTagQuery = isTagSearch ? query.slice(1) : query;
+  const matchingSearchTags = useMemo(() => {
+    if (!query) return [];
+    return combinedVaultTags
+      .filter((t) => {
+        const lower = t.toLowerCase();
+        return cleanTagQuery ? lower.includes(cleanTagQuery) : isTagSearch;
+      })
+      .slice(0, 8);
+  }, [cleanTagQuery, combinedVaultTags, isTagSearch, query]);
+
   const hasFilters = Boolean(searchQuery.trim() || tagFilter);
   const searchResults = useMemo(() => {
     if (!query && !tagFilter) return [];
     const noteMatches = vault.notePaths.flatMap((path) => {
       const note = vault.notesByPath[path];
-      if (tagFilter && !note?.tags.some((tag) => tag.toLowerCase() === tagFilter.toLowerCase())) return [];
+      if (
+        tagFilter &&
+        !note?.tags.some(
+          (tag) =>
+            tag.toLowerCase() === tagFilter.toLowerCase() ||
+            tag.toLowerCase().startsWith(`${tagFilter.toLowerCase()}/`)
+        )
+      ) {
+        return [];
+      }
+      if (!query) return [{ path, name: getNoteBaseName(path.split('/').at(-1) ?? path), rank: 0 }];
+
       const lowerPath = path.toLowerCase();
       const name = getNoteBaseName(path.split('/').at(-1) ?? path);
       const lowerName = name.toLowerCase();
-      if (!query || lowerName === query) return [{ path, name, rank: 0 }];
+      const matchesTag = note?.tags.some((tag) =>
+        tag.toLowerCase().includes(cleanTagQuery)
+      );
+
+      if (isTagSearch) {
+        return matchesTag ? [{ path, name, rank: 0 }] : [];
+      }
+      if (lowerName === query) return [{ path, name, rank: 0 }];
       if (lowerName.startsWith(query)) return [{ path, name, rank: 1 }];
-      if (lowerName.includes(query)) return [{ path, name, rank: 2 }];
-      if (lowerPath.includes(query)) return [{ path, name, rank: 3 }];
-      if (note?.rawMarkdown.toLowerCase().includes(query)) return [{ path, name, rank: 4 }];
+      if (matchesTag) return [{ path, name, rank: 2 }];
+      if (lowerName.includes(query)) return [{ path, name, rank: 3 }];
+      if (lowerPath.includes(query)) return [{ path, name, rank: 4 }];
+      if (note?.rawMarkdown.toLowerCase().includes(query)) return [{ path, name, rank: 5 }];
       return [];
     });
-    const baseMatches = !tagFilter
-      ? vault.basePaths.flatMap((path) => {
-          const fileName = path.split('/').at(-1) ?? path;
-          const title = fileName.replace(/\.base$/i, '');
-          const lowerName = title.toLowerCase();
-          if (!query || lowerName === query) return [{ path, name: title, rank: 0 }];
-          if (lowerName.startsWith(query)) return [{ path, name: title, rank: 1 }];
-          if (lowerName.includes(query) || path.toLowerCase().includes(query))
-            return [{ path, name: title, rank: 2 }];
-          return [];
-        })
-      : [];
+    const baseMatches =
+      !tagFilter && !isTagSearch
+        ? vault.basePaths.flatMap((path) => {
+            const fileName = path.split('/').at(-1) ?? path;
+            const title = fileName.replace(/\.base$/i, '');
+            const lowerName = title.toLowerCase();
+            if (!query || lowerName === query) return [{ path, name: title, rank: 0 }];
+            if (lowerName.startsWith(query)) return [{ path, name: title, rank: 1 }];
+            if (lowerName.includes(query) || path.toLowerCase().includes(query))
+              return [{ path, name: title, rank: 2 }];
+            return [];
+          })
+        : [];
     return [...noteMatches, ...baseMatches].sort(
       (a, b) => a.rank - b.rank || a.path.localeCompare(b.path)
     );
-  }, [query, tagFilter, vault.basePaths, vault.notePaths, vault.notesByPath]);
+  }, [cleanTagQuery, isTagSearch, query, tagFilter, vault.basePaths, vault.notePaths, vault.notesByPath]);
 
   const openNote = (path: string) => {
     setMobileFilesOpen(false);
@@ -1014,7 +1050,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                         className="inline-flex items-center gap-2 rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
                       >
                         <HardDrive className="h-3.5 w-3.5" />
-                        <span>Try Live Disk Access</span>
+                        <span>Connect vault</span>
                       </button>
                     )
                   )}
@@ -1028,15 +1064,17 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                 {vault.capabilities.inIframe ? (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <span>
-                      Edits to imported notes are saved by export. Open a separate tab to connect directly to disk.
+                      {IS_ARTIFACT
+                        ? 'Edits to imported notes are saved by export. If connecting is blocked in this preview, connect your vault in the full app.'
+                        : 'Edits to imported notes are saved by export. Open a separate tab to connect directly to disk.'}
                     </span>
                     <a
-                      href={window.location.href}
+                      href={IS_ARTIFACT ? `${FULL_APP_URL}?view=obsidian` : window.location.href}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap shrink-0"
                     >
-                      <span>Open in New Tab</span>
+                      <span>{IS_ARTIFACT ? 'Open the full app' : 'Open in New Tab'}</span>
                       <ArrowUpRight className="h-3.5 w-3.5" />
                     </a>
                   </div>
@@ -1135,6 +1173,22 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     showVaultSwitcher ? 'rotate-180' : ''
                   }`}
                 />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeNote) {
+                    setShowNoteGraphOverlay((v) => !v);
+                  } else {
+                    setVaultHomeView('graph');
+                  }
+                }}
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] text-neutral-500 transition-colors hover:text-blue-600 dark:text-neutral-400 dark:hover:text-blue-400"
+                title="Open Graph View"
+                aria-label="Open Graph View"
+              >
+                <Network className="h-3.5 w-3.5" />
               </button>
 
               {isLive && (
@@ -1338,7 +1392,23 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     </span>
                   </button>
 
-                  {isLive && (
+                  <button
+                type="button"
+                onClick={() => {
+                  if (activeNote) {
+                    setShowNoteGraphOverlay((v) => !v);
+                  } else {
+                    setVaultHomeView('graph');
+                  }
+                }}
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] text-neutral-500 transition-colors hover:text-blue-600 dark:text-neutral-400 dark:hover:text-blue-400"
+                title="Open Graph View"
+                aria-label="Open Graph View"
+              >
+                <Network className="h-3.5 w-3.5" />
+              </button>
+
+              {isLive && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1455,42 +1525,39 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     openNote(searchResults[0].path);
                   }
                 }}
-                placeholder="Find a note…"
+                placeholder="Find a note or #tag…"
                 className="w-full rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] py-1.5 pl-8 pr-2 text-xs text-neutral-900 placeholder:text-neutral-500 dark:text-neutral-100 dark:placeholder:text-neutral-400"
               />
             </div>
 
-            {/* Colored Tag Filter System */}
-            <div className="space-y-1.5 pt-0.5">
-              <div className="flex flex-wrap items-center gap-1">
-                {combinedVaultTags.length > 0 && (
+            {(tagFilter || matchingSearchTags.length > 0) && (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {tagFilter && (
                   <button
                     type="button"
-                    aria-pressed={!tagFilter}
                     onClick={() => setTagFilter('')}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      !tagFilter
-                        ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
-                        : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200/80 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      getTaskTagColorTheme(tagFilter, customTagColors).filterActiveClass
                     }`}
+                    title={`Clear #${tagFilter} filter`}
                   >
-                    All
+                    <span>#{tagFilter}</span>
+                    <X className="size-3" />
                   </button>
                 )}
-                {combinedVaultTags.slice(0, 14).map((tag) => {
+                {matchingSearchTags.map((tag) => {
                   const theme = getTaskTagColorTheme(tag, customTagColors);
-                  const isActive = tagFilter.toLowerCase() === tag.toLowerCase();
                   const count = vault.tagCounts[tag] || 0;
                   return (
                     <button
                       key={tag}
                       type="button"
-                      aria-pressed={isActive}
-                      onClick={() => setTagFilter(isActive ? '' : tag)}
-                      className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        isActive ? theme.filterActiveClass : theme.filterInactiveClass
-                      }`}
-                      title={`Filter by #${tag}${count ? ` (${count})` : ''}`}
+                      onClick={() => {
+                        setTagFilter(tag);
+                        setSearchQuery('');
+                      }}
+                      className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${theme.filterInactiveClass}`}
+                      title={`Filter notes by #${tag}`}
                     >
                       <span className="truncate">#{tag}</span>
                       {count > 0 && (
@@ -1501,77 +1568,8 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                     </button>
                   );
                 })}
-                {combinedVaultTags.length > 14 && (
-                  <select
-                    value={tagFilter}
-                    onChange={(e) => setTagFilter(e.target.value)}
-                    aria-label="More tags"
-                    className="rounded-md border border-[var(--folio-line)] bg-[var(--folio-panel)] px-1.5 py-0.5 text-[11px] text-neutral-700 dark:text-neutral-200"
-                  >
-                    <option value="">+{combinedVaultTags.length - 14} more…</option>
-                    {combinedVaultTags.slice(14).map((t) => (
-                      <option key={t} value={t}>
-                        #{t} ({vault.tagCounts[t] || 0})
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowExplorerTagCreator((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-[var(--folio-line)] px-1.5 py-0.5 text-[11px] text-neutral-500 hover:border-neutral-400 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
-                  title="Create vault tag"
-                  aria-label="Create vault tag"
-                >
-                  <Plus className="size-3" />
-                  {combinedVaultTags.length === 0 && <span>Tag</span>}
-                </button>
               </div>
-
-              {showExplorerTagCreator && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const created = rememberVaultTag(explorerTagDraft);
-                    if (!created) return;
-                    if (vault.activeNotePath) {
-                      vault.addTagToNote(vault.activeNotePath, created);
-                    }
-                    setExplorerTagDraft('');
-                    setShowExplorerTagCreator(false);
-                  }}
-                  className="flex items-center gap-1.5 rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] p-1.5"
-                >
-                  <Hash className="size-3 shrink-0 text-neutral-400" />
-                  <input
-                    autoFocus
-                    type="text"
-                    value={explorerTagDraft}
-                    onChange={(e) => setExplorerTagDraft(e.target.value)}
-                    placeholder="New tag (e.g. work/specs)"
-                    className="min-w-0 flex-1 bg-transparent text-xs text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!explorerTagDraft.trim()}
-                    className="rounded folio-primary px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-40"
-                  >
-                    Add
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowExplorerTagCreator(false);
-                      setExplorerTagDraft('');
-                    }}
-                    className="p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-                    aria-label="Cancel tag creation"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </form>
-              )}
-            </div>
+            )}
           </div>
 
           {/* Sticky New File / New Folder Creator with Folder Selector */}
@@ -2012,7 +2010,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   </div>
                 </div>
 
-                {/* Overview / Database View Switcher */}
+                {/* Overview / Database / Graph View Switcher */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--folio-line)] bg-[var(--folio-paper)] p-0.5">
                     <button
@@ -2042,6 +2040,18 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                         {vault.notePaths.length}
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setVaultHomeView('graph')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                        vaultHomeView === 'graph'
+                          ? 'bg-white text-neutral-900 shadow-2xs dark:bg-[#191918] dark:text-neutral-100'
+                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      <Network className="size-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Graph View</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2055,6 +2065,14 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       setTagFilter(t);
                       setMobileFilesOpen(true);
                     }}
+                  />
+                ) : vaultHomeView === 'graph' ? (
+                  <ObsidianGraphView
+                    vault={vault}
+                    customTagColors={customTagColors}
+                    initialScope="global"
+                    onOpenNote={openNote}
+                    onOpenNoteInNewTab={openNoteInNewTab}
                   />
                 ) : (
                   <div className="space-y-8">
@@ -2449,7 +2467,23 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   )}
 
                   {/* Open in New Browser Tab (live disk vaults) */}
-                  {isLive && (
+                  <button
+                type="button"
+                onClick={() => {
+                  if (activeNote) {
+                    setShowNoteGraphOverlay((v) => !v);
+                  } else {
+                    setVaultHomeView('graph');
+                  }
+                }}
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] text-neutral-500 transition-colors hover:text-blue-600 dark:text-neutral-400 dark:hover:text-blue-400"
+                title="Open Graph View"
+                aria-label="Open Graph View"
+              >
+                <Network className="h-3.5 w-3.5" />
+              </button>
+
+              {isLive && (
                     <button
                       type="button"
                       onClick={() =>
@@ -2462,6 +2496,22 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                       <ExternalLink className="h-3.5 w-3.5" />
                     </button>
                   )}
+
+                  {/* Graph View Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setShowNoteGraphOverlay((v) => !v)}
+                    aria-pressed={showNoteGraphOverlay}
+                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors ${
+                      showNoteGraphOverlay
+                        ? 'border-[var(--folio-action)]/40 bg-[var(--folio-tint)] text-[var(--folio-ink)]'
+                        : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-[#20201E] dark:text-neutral-300 dark:hover:bg-neutral-800'
+                    }`}
+                    title="Toggle Graph View (Local / Global)"
+                  >
+                    <Network className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Graph</span>
+                  </button>
 
                   {/* Outline / Structure Panel Toggle (Desktop) */}
                   <button
@@ -2515,6 +2565,22 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
               </div>
 
               {/* Editor + Optional Right Structure Outline */}
+              {showNoteGraphOverlay ? (
+                <div className="flex min-h-0 flex-1 flex-col p-4 lg:p-6">
+                  <ObsidianGraphView
+                    vault={vault}
+                    customTagColors={customTagColors}
+                    focusNotePath={activeNote.path}
+                    initialScope="local"
+                    onOpenNote={(p) => {
+                      setShowNoteGraphOverlay(false);
+                      openNote(p);
+                    }}
+                    onOpenNoteInNewTab={openNoteInNewTab}
+                    onClose={() => setShowNoteGraphOverlay(false)}
+                  />
+                </div>
+              ) : (
               <div className="flex min-h-0 flex-1">
                 <div ref={editorScrollRef} className="min-w-0 flex-1 overflow-y-auto">
                   <div
@@ -2577,7 +2643,23 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                           </span>
                         </>
                       )}
-                      {isLive && (
+                      <button
+                type="button"
+                onClick={() => {
+                  if (activeNote) {
+                    setShowNoteGraphOverlay((v) => !v);
+                  } else {
+                    setVaultHomeView('graph');
+                  }
+                }}
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--folio-line)] bg-[var(--folio-panel)] text-neutral-500 transition-colors hover:text-blue-600 dark:text-neutral-400 dark:hover:text-blue-400"
+                title="Open Graph View"
+                aria-label="Open Graph View"
+              >
+                <Network className="h-3.5 w-3.5" />
+              </button>
+
+              {isLive && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span>
@@ -2820,6 +2902,65 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                         onSelectTag={(tag) => {
                           setTagFilter(tag);
                           setMobileFilesOpen(true);
+                        }}
+                        renderBaseBlock={(block, onUpdateYaml) => (
+                          <ObsidianDatabaseView
+                            vault={vault}
+                            embedded
+                            embeddedYaml={block.content}
+                            onChangeEmbeddedYaml={onUpdateYaml}
+                            customTagColors={customTagColors}
+                            onOpenNote={openNote}
+                            onOpenNoteInNewTab={openNoteInNewTab}
+                            onSelectTag={(t) => {
+                              setTagFilter(t);
+                              setMobileFilesOpen(true);
+                            }}
+                          />
+                        )}
+                        renderQueryBlock={(block, onUpdateQuery) => (
+                          <ObsidianQueryView
+                            vault={vault}
+                            queryText={block.content}
+                            onChangeQuery={onUpdateQuery}
+                            onOpenNote={openNote}
+                            onOpenNoteInNewTab={openNoteInNewTab}
+                          />
+                        )}
+                        renderCalloutContent={(block, onUpdateContent) => (
+                          <ObsidianCalloutRichView
+                            block={block}
+                            vault={vault}
+                            customTagColors={customTagColors}
+                            onUpdateContent={onUpdateContent}
+                            onOpenNote={openNote}
+                            onOpenNoteInNewTab={openNoteInNewTab}
+                            onSelectTag={(t) => {
+                              setTagFilter(t);
+                              setMobileFilesOpen(true);
+                            }}
+                          />
+                        )}
+                        renderEmbeddedBase={(target) => {
+                          const resolved = vault.resolveWikilink(target);
+                          const matchedBase = resolved
+                            ? vault.baseFilesByPath[resolved]
+                            : undefined;
+                          if (!matchedBase) return null;
+                          return (
+                            <ObsidianDatabaseView
+                              vault={vault}
+                              embedded
+                              baseRecord={matchedBase}
+                              customTagColors={customTagColors}
+                              onOpenNote={openNote}
+                              onOpenNoteInNewTab={openNoteInNewTab}
+                              onSelectTag={(t) => {
+                                setTagFilter(t);
+                                setMobileFilesOpen(true);
+                              }}
+                            />
+                          );
                         }}
                         onChange={(nextBlocks) =>
                           vault.updateNoteBlocks(activeNote.path, nextBlocks)
@@ -3138,6 +3279,7 @@ export const ObsidianVaultView: React.FC<ObsidianVaultViewProps> = ({
                   </aside>
                 )}
               </div>
+              )}
             </>
           )}
         </section>

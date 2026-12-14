@@ -13,12 +13,13 @@ export interface ObsidianBaseSortRule {
 }
 
 export interface ObsidianBaseViewConfig {
-  type: 'table' | 'cards' | 'list';
+  type: 'table' | 'cards' | 'list' | 'board';
   name: string;
   filters?: unknown;
   order: string[];
   sort: ObsidianBaseSortRule[];
   limit?: number;
+  groupBy?: string;
 }
 
 export interface ObsidianBasePropertyMeta {
@@ -27,6 +28,7 @@ export interface ObsidianBasePropertyMeta {
 
 export interface ParsedObsidianBase {
   filters?: unknown;
+  formulas: Record<string, string>;
   properties: Record<string, ObsidianBasePropertyMeta>;
   views: ObsidianBaseViewConfig[];
 }
@@ -237,6 +239,15 @@ function parseYamlLines(raw: string): Record<string, unknown> {
 export function parseObsidianBase(rawContent: string, fallbackName = 'Database'): ParsedObsidianBase {
   const doc = parseYamlLines(rawContent);
 
+  const formulas: Record<string, string> = {};
+  if (doc.formulas && typeof doc.formulas === 'object' && !Array.isArray(doc.formulas)) {
+    for (const [fKey, fVal] of Object.entries(doc.formulas as Record<string, unknown>)) {
+      if (fVal !== null && fVal !== undefined) {
+        formulas[fKey] = String(fVal);
+      }
+    }
+  }
+
   const properties: Record<string, ObsidianBasePropertyMeta> = {};
   if (doc.properties && typeof doc.properties === 'object' && !Array.isArray(doc.properties)) {
     for (const [propKey, meta] of Object.entries(doc.properties as Record<string, unknown>)) {
@@ -258,8 +269,14 @@ export function parseObsidianBase(rawContent: string, fallbackName = 'Database')
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const v = item as Record<string, unknown>;
     const rawType = typeof v.type === 'string' ? v.type.toLowerCase() : 'table';
-    const type: 'table' | 'cards' | 'list' =
-      rawType === 'cards' ? 'cards' : rawType === 'list' ? 'list' : 'table';
+    const type: 'table' | 'cards' | 'list' | 'board' =
+      rawType === 'cards' || rawType === 'card' || rawType === 'gallery'
+        ? 'cards'
+        : rawType === 'list'
+        ? 'list'
+        : rawType === 'board' || rawType === 'kanban'
+        ? 'board'
+        : 'table';
     const name =
       typeof v.name === 'string' && v.name.trim()
         ? v.name.trim()
@@ -267,6 +284,8 @@ export function parseObsidianBase(rawContent: string, fallbackName = 'Database')
         ? 'Cards'
         : type === 'list'
         ? 'List'
+        : type === 'board'
+        ? 'Board'
         : fallbackName;
     const order = Array.isArray(v.order)
       ? v.order.map((x) => String(x)).filter(Boolean)
@@ -288,6 +307,13 @@ export function parseObsidianBase(rawContent: string, fallbackName = 'Database')
           .filter((x): x is ObsidianBaseSortRule => x !== null)
       : [];
     const limit = typeof v.limit === 'number' && v.limit > 0 ? v.limit : undefined;
+    let groupBy: string | undefined;
+    if (typeof v.groupBy === 'string' && v.groupBy.trim()) {
+      groupBy = v.groupBy.trim();
+    } else if (v.groupBy && typeof v.groupBy === 'object' && !Array.isArray(v.groupBy)) {
+      const gp = (v.groupBy as Record<string, unknown>).property;
+      if (typeof gp === 'string' && gp.trim()) groupBy = gp.trim();
+    }
     views.push({
       type,
       name,
@@ -295,6 +321,7 @@ export function parseObsidianBase(rawContent: string, fallbackName = 'Database')
       order,
       sort,
       limit,
+      groupBy,
     });
   }
 
@@ -309,13 +336,14 @@ export function parseObsidianBase(rawContent: string, fallbackName = 'Database')
 
   return {
     filters: doc.filters,
+    formulas,
     properties,
     views,
   };
 }
 
 // ============================================================================
-// QUERY & PROPERTY EVALUATION AGAINST VAULT NOTES
+// QUERY, FORMULA & PROPERTY EVALUATION AGAINST VAULT NOTES
 // ============================================================================
 
 export function stripBaseQuote(val: string): string {
@@ -329,13 +357,109 @@ export function stripBaseQuote(val: string): string {
   return t;
 }
 
+function splitTopLevelByChar(expr: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (!inSingle && !inDouble) {
+      if (ch === '(' || ch === '[') depth++;
+      else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && ch === sep) {
+        parts.push(expr.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+  }
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
+export function evaluateBaseFormulaExpr(
+  rawExpr: string,
+  note: ObsidianNoteRecord,
+  frontmatterProps: FrontmatterProperty[],
+  formulas: Record<string, string> = {},
+  depth = 0
+): string {
+  if (depth > 6) return '';
+  const expr = rawExpr.trim();
+  if (!expr) return '';
+
+  // String concatenation: a + b + ...
+  const addParts = splitTopLevelByChar(expr, '+');
+  if (addParts.length > 1) {
+    return addParts
+      .map((p) => evaluateBaseFormulaExpr(p, note, frontmatterProps, formulas, depth + 1))
+      .join('');
+  }
+
+  // Quoted string literal
+  if (
+    (expr.startsWith('"') && expr.endsWith('"') && expr.length >= 2) ||
+    (expr.startsWith("'") && expr.endsWith("'") && expr.length >= 2)
+  ) {
+    return expr.slice(1, -1);
+  }
+
+  // Numeric literal
+  if (/^-?\d+(\.\d+)?$/.test(expr)) {
+    return expr;
+  }
+
+  // if(condition, trueExpr, falseExpr)
+  if (/^if\s*\(/i.test(expr) && expr.endsWith(')')) {
+    const openIdx = expr.indexOf('(');
+    const inner = expr.slice(openIdx + 1, -1);
+    const args = splitTopLevelByChar(inner, ',');
+    if (args.length >= 2) {
+      const condPassed = evalExpressionString(
+        args[0],
+        note,
+        frontmatterProps,
+        formulas,
+        depth + 1
+      );
+      if (condPassed) {
+        return evaluateBaseFormulaExpr(args[1], note, frontmatterProps, formulas, depth + 1);
+      }
+      return args[2] !== undefined
+        ? evaluateBaseFormulaExpr(args[2], note, frontmatterProps, formulas, depth + 1)
+        : '';
+    }
+  }
+
+  return getNoteFieldValue(note, expr, frontmatterProps, formulas, depth + 1);
+}
+
 export function getNoteFieldValue(
   note: ObsidianNoteRecord,
   rawFieldKey: string,
-  frontmatterProps?: FrontmatterProperty[]
+  frontmatterProps?: FrontmatterProperty[],
+  formulas: Record<string, string> = {},
+  depth = 0
 ): string {
   const key = rawFieldKey.trim();
   const lower = key.toLowerCase();
+
+  if (lower.startsWith('formula.')) {
+    const formulaKey = key.slice(8).trim();
+    const formulaExpr =
+      formulas[formulaKey] ??
+      Object.entries(formulas).find(
+        ([k]) => k.toLowerCase() === formulaKey.toLowerCase()
+      )?.[1];
+    if (formulaExpr) {
+      const props = frontmatterProps ?? parseFrontmatterProperties(note.frontmatter);
+      return evaluateBaseFormulaExpr(formulaExpr, note, props, formulas, depth + 1);
+    }
+    return '';
+  }
 
   if (lower === 'file.name' || lower === 'name' || lower === 'title') {
     return note.title;
@@ -359,7 +483,10 @@ export function getNoteFieldValue(
     const body = note.blocks.map((b) => b.content).join('\n');
     return String(countWords(body));
   }
-  if (lower === 'file.mtime' || lower === 'updated' || lower === 'modified') {
+  if (lower === 'file.size' || lower === 'size') {
+    return String(note.rawMarkdown.length);
+  }
+  if (lower === 'file.mtime' || lower === 'updated' || lower === 'modified' || lower === 'file.ctime') {
     if (!note.lastModified) return '';
     return new Date(note.lastModified).toISOString().slice(0, 10);
   }
@@ -373,7 +500,9 @@ export function getNoteFieldValue(
 function evalExpressionString(
   exprRaw: string,
   note: ObsidianNoteRecord,
-  props: FrontmatterProperty[]
+  props: FrontmatterProperty[],
+  formulas: Record<string, string> = {},
+  depth = 0
 ): boolean {
   let expr = exprRaw.trim();
   if (!expr) return true;
@@ -385,37 +514,90 @@ function evalExpressionString(
   }
 
   const evalPositive = (): boolean => {
-    // file.inFolder("...")
+    // file.inFolder("...", ...)
     const folderFn = expr.match(/^file\.inFolder\((.+)\)$/i);
     if (folderFn) {
-      const targetFolder = stripBaseQuote(folderFn[1]).replace(/^\/+|\/+$/g, '').toLowerCase();
+      const targets = splitTopLevelByChar(folderFn[1], ',')
+        .map((a) => stripBaseQuote(a).replace(/^\/+|\/+$/g, '').toLowerCase())
+        .filter(Boolean);
       const noteFolder = getParentFolderPath(note.path).toLowerCase();
-      return (
-        noteFolder === targetFolder ||
-        (Boolean(targetFolder) && noteFolder.startsWith(`${targetFolder}/`))
+      return targets.some(
+        (targetFolder) =>
+          noteFolder === targetFolder || noteFolder.startsWith(`${targetFolder}/`)
       );
     }
 
-    // file.hasTag("...")
+    // file.hasTag("...", ...)
     const tagFn = expr.match(/^file\.hasTag\((.+)\)$/i);
     if (tagFn) {
-      const targetTag = normalizeObsidianTag(stripBaseQuote(tagFn[1])).toLowerCase();
-      return note.tags.some(
-        (t) => t.toLowerCase() === targetTag || t.toLowerCase().startsWith(`${targetTag}/`)
+      const targets = splitTopLevelByChar(tagFn[1], ',')
+        .map((a) => normalizeObsidianTag(stripBaseQuote(a)).toLowerCase())
+        .filter(Boolean);
+      return targets.some((targetTag) =>
+        note.tags.some(
+          (t) => t.toLowerCase() === targetTag || t.toLowerCase().startsWith(`${targetTag}/`)
+        )
       );
     }
 
     // file.hasLink("...")
     const linkFn = expr.match(/^file\.hasLink\((.+)\)$/i);
     if (linkFn) {
-      const targetLink = stripBaseQuote(linkFn[1]).replace(/\.md$/i, '').toLowerCase();
-      return note.outgoingLinks.some((l) => l.target.toLowerCase() === targetLink);
+      const targets = splitTopLevelByChar(linkFn[1], ',')
+        .map((a) => stripBaseQuote(a).replace(/\.md$/i, '').toLowerCase())
+        .filter(Boolean);
+      return targets.some((targetLink) =>
+        note.outgoingLinks.some((l) => l.target.toLowerCase() === targetLink)
+      );
+    }
+
+    // field.isEmpty()
+    const emptyFn = expr.match(/^([A-Za-z0-9_.-]+)\.isEmpty\(\s*\)$/i);
+    if (emptyFn) {
+      const fieldVal = getNoteFieldValue(note, emptyFn[1], props, formulas, depth + 1).trim();
+      return fieldVal.length === 0;
+    }
+
+    // field.containsAny("a", "b")
+    const containsAnyFn = expr.match(/^([A-Za-z0-9_.-]+)\.containsAny\((.+)\)$/i);
+    if (containsAnyFn) {
+      const fieldVal = getNoteFieldValue(note, containsAnyFn[1], props, formulas, depth + 1).toLowerCase();
+      const needles = splitTopLevelByChar(containsAnyFn[2], ',')
+        .map((a) => stripBaseQuote(a).toLowerCase())
+        .filter(Boolean);
+      return needles.some((n) => fieldVal.includes(n));
+    }
+
+    // field.containsAll("a", "b")
+    const containsAllFn = expr.match(/^([A-Za-z0-9_.-]+)\.containsAll\((.+)\)$/i);
+    if (containsAllFn) {
+      const fieldVal = getNoteFieldValue(note, containsAllFn[1], props, formulas, depth + 1).toLowerCase();
+      const needles = splitTopLevelByChar(containsAllFn[2], ',')
+        .map((a) => stripBaseQuote(a).toLowerCase())
+        .filter(Boolean);
+      return needles.every((n) => fieldVal.includes(n));
+    }
+
+    // field.startsWith("...")
+    const startsFn = expr.match(/^([A-Za-z0-9_.-]+)\.startsWith\((.+)\)$/i);
+    if (startsFn) {
+      const fieldVal = getNoteFieldValue(note, startsFn[1], props, formulas, depth + 1).toLowerCase();
+      const needle = stripBaseQuote(startsFn[2]).toLowerCase();
+      return fieldVal.startsWith(needle);
+    }
+
+    // field.endsWith("...")
+    const endsFn = expr.match(/^([A-Za-z0-9_.-]+)\.endsWith\((.+)\)$/i);
+    if (endsFn) {
+      const fieldVal = getNoteFieldValue(note, endsFn[1], props, formulas, depth + 1).toLowerCase();
+      const needle = stripBaseQuote(endsFn[2]).toLowerCase();
+      return fieldVal.endsWith(needle);
     }
 
     // field.contains("...")
     const containsFn = expr.match(/^([A-Za-z0-9_.-]+)\.contains\((.+)\)$/i);
     if (containsFn) {
-      const fieldVal = getNoteFieldValue(note, containsFn[1], props).toLowerCase();
+      const fieldVal = getNoteFieldValue(note, containsFn[1], props, formulas, depth + 1).toLowerCase();
       const needle = stripBaseQuote(containsFn[2]).toLowerCase();
       return fieldVal.includes(needle);
     }
@@ -424,7 +606,7 @@ function evalExpressionString(
     const cmpMatch = expr.match(/^([A-Za-z0-9_.-]+)\s*(==|!=|>=|<=|>|<)\s*(.+)$/);
     if (cmpMatch) {
       const [, fieldKey, op, rawRhs] = cmpMatch;
-      const lhs = getNoteFieldValue(note, fieldKey, props).trim();
+      const lhs = getNoteFieldValue(note, fieldKey, props, formulas, depth + 1).trim();
       const rhs = stripBaseQuote(rawRhs).trim();
       if (op === '==') return lhs.toLowerCase() === rhs.toLowerCase();
       if (op === '!=') return lhs.toLowerCase() !== rhs.toLowerCase();
@@ -443,7 +625,7 @@ function evalExpressionString(
     }
 
     // Bare property truthiness
-    const val = getNoteFieldValue(note, expr, props).trim();
+    const val = getNoteFieldValue(note, expr, props, formulas, depth + 1).trim();
     return Boolean(val) && val.toLowerCase() !== 'false';
   };
 
@@ -454,28 +636,29 @@ function evalExpressionString(
 export function evaluateBaseFilterNode(
   filterNode: unknown,
   note: ObsidianNoteRecord,
-  props: FrontmatterProperty[]
+  props: FrontmatterProperty[],
+  formulas: Record<string, string> = {}
 ): boolean {
   if (filterNode === null || filterNode === undefined) return true;
   if (typeof filterNode === 'string') {
-    return evalExpressionString(filterNode, note, props);
+    return evalExpressionString(filterNode, note, props, formulas);
   }
   if (Array.isArray(filterNode)) {
-    return filterNode.every((item) => evaluateBaseFilterNode(item, note, props));
+    return filterNode.every((item) => evaluateBaseFilterNode(item, note, props, formulas));
   }
   if (typeof filterNode === 'object') {
     const obj = filterNode as Record<string, unknown>;
     if ('and' in obj && Array.isArray(obj.and)) {
-      return obj.and.every((item) => evaluateBaseFilterNode(item, note, props));
+      return obj.and.every((item) => evaluateBaseFilterNode(item, note, props, formulas));
     }
     if ('or' in obj && Array.isArray(obj.or)) {
-      return obj.or.some((item) => evaluateBaseFilterNode(item, note, props));
+      return obj.or.some((item) => evaluateBaseFilterNode(item, note, props, formulas));
     }
     if ('not' in obj) {
       if (Array.isArray(obj.not)) {
-        return !obj.not.some((item) => evaluateBaseFilterNode(item, note, props));
+        return !obj.not.some((item) => evaluateBaseFilterNode(item, note, props, formulas));
       }
-      return !evaluateBaseFilterNode(obj.not, note, props);
+      return !evaluateBaseFilterNode(obj.not, note, props, formulas);
     }
   }
   return true;
@@ -487,7 +670,11 @@ export function formatBaseColumnLabel(
 ): string {
   const custom = propertyMeta?.[colKey]?.displayName;
   if (custom) return custom;
-  const clean = colKey.replace(/^note\./i, '').replace(/^file\./i, '');
+  const clean = colKey
+    .replace(/^formula\./i, '')
+    .replace(/^note\./i, '')
+    .replace(/^file\./i, '')
+    .replace(/_/g, ' ');
   if (clean === 'mtime') return 'Updated';
   if (clean === 'name') return 'Name';
   if (clean === 'folder') return 'Folder';
